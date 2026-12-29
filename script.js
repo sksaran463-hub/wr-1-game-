@@ -1,123 +1,112 @@
 'use strict';
 
 /**
- * Canoe Challenge G0263
- * Single-screen 2D HTML5 Canvas river racing game.
+ * Planet Defender — Single-Screen 2D HTML5 Canvas Space Defense Game
+ * Phases 09-21: Impact/Health, Score/Timer HUD, Level 1 Tutorial,
+ * Level 2 Shifting Geometry & Countdown, VFX, Web Audio, State & Collision Audit.
  */
 
 const CONFIG = Object.freeze({
   LOGICAL_WIDTH: 1200,
   LOGICAL_HEIGHT: 720,
   MAX_DT: 0.05,
-  PLAYER: {
-    WIDTH: 36,
-    HEIGHT: 78,
-    BASE_FORWARD_SPEED: 220,
-    MIN_FORWARD_SPEED: 105,
-    MAX_FORWARD_SPEED: 410,
-    FORWARD_ACCEL: 310,
-    BRAKE_DECEL: 340,
-    WATER_DRAG: 2.2,
-    STEER_ACCEL: 820,
-    LATERAL_DRAG: 4.8,
-    DRIFT_RECOVERY_DRAG: 6.4,
-    STEER_TORQUE: 6.8,
-    ANGULAR_DAMPING: 7.5,
-    MAX_YAW: 0.44,
-    MAX_VX: 340,
-    MAX_VY: 220,
-    MAX_ANGULAR_VEL: 2.8,
-    BOOST_MULTIPLIER: 1.55,
-    BOOST_STAMINA_COST: 34,
-    STAMINA_REGEN: 18,
-    MAX_STAMINA: 100,
+  PLANET: {
+    X: 600,
+    Y: 375,
+    RADIUS: 58,
+    TURRET_RADIUS: 74,
     MAX_HEALTH: 100,
-    INVULN_DURATION: 1.15
+    CRITICAL_HEALTH: 30,
+    ROTATION_SPEED: 0.14
+  },
+  DEFENSE: {
+    FIRE_COOLDOWN: 0.22,
+    PROJECTILE_SPEED: 620,
+    PROJECTILE_RADIUS: 6,
+    TURRET_ROTATE_SPEED: 3.4,
+    PULSE_COOLDOWN: 6.0,
+    PULSE_RADIUS: 235
   },
   SCORING: {
-    DISTANCE_RATE: 0.25,
-    GATE_BONUS: 150,
-    PICKUP_BONUS: 100,
+    ASTEROID: 100,
+    COMET: 150,
+    SEEKER: 125,
+    PROTECTION_PER_SEC: 5,
     LEVEL_CLEAR_BONUS: 500
   },
-  WATER: {
-    RIPPLE_COUNT: 32,
-    BANK_TREE_SPACING: 115
+  THREATS: {
+    asteroid: { radius: 20, damage: 16, score: 100, speedScale: 1.0 },
+    comet: { radius: 16, damage: 22, score: 150, speedScale: 1.38 },
+    seeker: { radius: 18, damage: 14, score: 125, speedScale: 1.12 }
   }
 });
 
 const LEVEL_CONFIGS = Object.freeze({
   1: {
     id: 1,
-    name: 'Pinewood Rapids',
-    subtitle: 'Wide riverbanks, gentle currents, and forgiving slalom gates.',
-    targetDistance: 2600,
-    timeLimit: 52,
-    riverWidthRatio: 0.66,
-    currentSpeed: 150,
-    obstacleInterval: 1.1,
-    maxObstacles: 14,
-    gateInterval: 2.7,
-    pickupInterval: 4.6,
-    weights: { rock: 0.55, log: 0.35, whirlpool: 0.1 },
-    palette: {
-      waterTop: '#16699e',
-      waterBottom: '#0f4c75',
-      currentLine: 'rgba(186, 230, 253, 0.28)',
-      shore: '#c8b083',
-      bank: '#2f6b3c',
-      treeDark: '#1b4332',
-      treeLight: '#2d6a4f'
-    }
+    name: 'Orbital Watch (Tutorial)',
+    objectiveType: 'INTERCEPT',
+    targetInterceptions: 12,
+    timeLimit: 0, // Elapsed timer, no harsh countdown in tutorial
+    spawnInterval: 1.75,
+    maxThreats: 5,
+    baseThreatSpeed: 74,
+    weights: { asteroid: 0.72, comet: 0.12, seeker: 0.16 },
+    hasShiftingGeometry: false,
+    description: 'Low-hazard starter sector. Aim with Mouse or A/D, fire with Click or Space, and intercept 12 threats.'
   },
   2: {
     id: 2,
-    name: 'Thunder Gorge',
-    subtitle: 'Narrow canyon walls, surging currents, and fierce whirlpools.',
-    targetDistance: 3600,
-    timeLimit: 58,
-    riverWidthRatio: 0.52,
-    currentSpeed: 205,
-    obstacleInterval: 0.78,
-    maxObstacles: 22,
-    gateInterval: 2.35,
-    pickupInterval: 4.1,
-    weights: { rock: 0.44, log: 0.3, whirlpool: 0.26 },
-    palette: {
-      waterTop: '#124e78',
-      waterBottom: '#0b324f',
-      currentLine: 'rgba(147, 197, 253, 0.32)',
-      shore: '#7f786d',
-      bank: '#28453b',
-      treeDark: '#142b24',
-      treeLight: '#22473b'
-    }
+    name: 'Shifting Bastion',
+    objectiveType: 'SURVIVE_COUNTDOWN',
+    targetInterceptions: 0,
+    timeLimit: 60,
+    spawnInterval: 1.05,
+    maxThreats: 10,
+    baseThreatSpeed: 112,
+    weights: { asteroid: 0.42, comet: 0.30, seeker: 0.28 },
+    hasShiftingGeometry: true,
+    geometry: {
+      orbitRadius: 152,
+      arcSpan: 0.68, // ~39 deg each, leaving >75% of orbit open for fair shots
+      thickness: 16,
+      stableDuration: 4.5,
+      warningDuration: 1.6,
+      shiftDuration: 1.4,
+      shiftDelta: 1.05
+    },
+    description: 'Shifting orbital barriers block fire and deflect paths. Survive the 60s countdown!'
   }
 });
 
 const GAME_STATES = Object.freeze({
+  LOADING: 'LOADING',
   MENU: 'MENU',
+  INSTRUCTIONS: 'INSTRUCTIONS',
   PLAYING: 'PLAYING',
   PAUSED: 'PAUSED',
   LEVEL_COMPLETE: 'LEVEL_COMPLETE',
-  GAME_OVER: 'GAME_OVER',
-  VICTORY: 'VICTORY'
+  VICTORY: 'VICTORY',
+  FAILURE: 'FAILURE'
 });
 
-function createInitialGameState(levelId = 1) {
-  const level = LEVEL_CONFIGS[levelId] || LEVEL_CONFIGS[1];
+function createInitialState(levelId = 1) {
+  const cfg = LEVEL_CONFIGS[levelId] || LEVEL_CONFIGS[1];
   return {
-    screen: GAME_STATES.MENU,
-    currentLevel: level.id,
+    screen: GAME_STATES.LOADING,
+    currentLevel: cfg.id,
     score: 0,
-    distance: 0,
-    timeRemaining: level.timeLimit,
-    elapsedTime: 0,
     combo: 0,
-    gatesCleared: 0,
+    interceptions: 0,
+    elapsedTime: 0,
+    timeRemaining: cfg.timeLimit,
+    protectionTick: 0,
+    lowHealthWarnTimer: 0,
+    lastCountdownBeep: -1,
     cameraShake: 0,
     assetsLoaded: false,
-    loadProgress: 0
+    loadProgress: 0,
+    failureReason: ''
   };
 }
 
@@ -126,77 +115,156 @@ class AssetLoader {
     this.images = new Map();
   }
 
-  _svgToDataUrl(svg) {
+  _svgToUrl(svg) {
     return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg.trim())}`;
   }
 
-  _loadImage(key, svgMarkup) {
+  _loadImage(key, svg) {
     return new Promise((resolve, reject) => {
       const img = new Image();
       img.onload = () => {
         this.images.set(key, img);
         resolve(img);
       };
-      img.onerror = (err) => reject(new Error(`Failed to load asset "${key}": ${err}`));
-      img.src = this._svgToDataUrl(svgMarkup);
+      img.onerror = (err) => reject(new Error(`Asset "${key}" failed: ${err}`));
+      img.src = this._svgToUrl(svg);
     });
   }
 
   async loadAll(onProgress) {
-    const definitions = {
-      canoe: `
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 136">
-          <!-- Hull shadow & outer shell -->
-          <path d="M32 3 C49 26 54 55 54 68 C54 81 49 110 32 133 C15 110 10 81 10 68 C10 55 15 26 32 3 Z" fill="#ea580c" stroke="#7c2d12" stroke-width="3.5"/>
-          <!-- Racing bow & stern deck caps -->
-          <path d="M32 5 C40 16 44 26 45 34 L19 34 C20 26 24 16 32 5 Z" fill="#facc15"/>
-          <path d="M32 131 C40 120 44 110 45 102 L19 102 C20 110 24 120 32 131 Z" fill="#facc15"/>
-          <!-- Inner cockpit -->
-          <path d="M32 18 C42 35 45 55 45 68 C45 81 42 101 32 118 C22 101 19 81 19 68 C19 55 22 35 32 18 Z" fill="#7c2d12"/>
-          <!-- Wooden gunwale trim & thwarts -->
-          <rect x="19" y="45" width="26" height="6" rx="2.5" fill="#d97706"/>
-          <rect x="19" y="84" width="26" height="6" rx="2.5" fill="#d97706"/>
-          <!-- Paddler shoulders / lifejacket -->
-          <rect x="20" y="57" width="24" height="16" rx="7" fill="#0284c7" stroke="#0f172a" stroke-width="2"/>
-          <!-- Paddler helmet -->
-          <circle cx="32" cy="65" r="8.5" fill="#f8fafc" stroke="#0f172a" stroke-width="2.2"/>
-          <path d="M26 62 Q32 57 38 62" fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-linecap="round"/>
+    const sprites = {
+      asteroid: `
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+          <polygon points="14,48 6,28 20,10 44,8 58,26 52,50 28,56" fill="#64748b" stroke="#cbd5e1" stroke-width="2.5"/>
+          <circle cx="24" cy="24" r="6" fill="#475569"/>
+          <circle cx="40" cy="36" r="4.5" fill="#475569"/>
+          <circle cx="34" cy="18" r="3" fill="#94a3b8"/>
         </svg>`,
-      rock: `
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80">
-          <polygon points="16,58 8,36 24,14 54,10 72,34 64,62 36,70" fill="#64748b" stroke="#334155" stroke-width="4"/>
-          <polygon points="24,14 54,10 46,34 22,36" fill="#94a3b8"/>
+      comet: `
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+          <circle cx="32" cy="32" r="18" fill="#38bdf8" stroke="#e0f2fe" stroke-width="3"/>
+          <circle cx="32" cy="32" r="10" fill="#bae6fd"/>
+          <circle cx="28" cy="28" r="4" fill="#ffffff"/>
         </svg>`,
-      log: `
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40">
-          <rect x="6" y="8" width="108" height="24" rx="10" fill="#7c4a2d" stroke="#451a03" stroke-width="3"/>
-          <line x1="22" y1="15" x2="54" y2="15" stroke="#a16207" stroke-width="2.5" stroke-linecap="round"/>
-          <line x1="68" y1="24" x2="98" y2="24" stroke="#a16207" stroke-width="2.5" stroke-linecap="round"/>
-          <ellipse cx="14" cy="20" rx="5" ry="9" fill="#d6a56e" stroke="#451a03" stroke-width="2"/>
-        </svg>`,
-      pickup: `
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
-          <circle cx="24" cy="24" r="19" fill="#10b981" stroke="#ecfdf5" stroke-width="3"/>
-          <path d="M26 11 L15 26 H23 L21 37 L33 22 H25 Z" fill="#fef08a"/>
+      seeker: `
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+          <polygon points="32,6 54,32 32,58 10,32" fill="#f97316" stroke="#fed7aa" stroke-width="2.5"/>
+          <circle cx="32" cy="32" r="8" fill="#7c2d12" stroke="#fef08a" stroke-width="2"/>
         </svg>`
     };
 
-    const entries = Object.entries(definitions);
-    let loaded = 0;
-
+    const entries = Object.entries(sprites);
+    let done = 0;
     await Promise.all(
-      entries.map(async ([key, svg]) => {
-        await this._loadImage(key, svg);
-        loaded += 1;
-        if (onProgress) {
-          onProgress(loaded / entries.length);
-        }
+      entries.map(async ([k, svg]) => {
+        await this._loadImage(k, svg);
+        done += 1;
+        if (onProgress) onProgress(done / entries.length);
       })
     );
   }
 
   get(key) {
     return this.images.get(key) || null;
+  }
+}
+
+class SoundEngine {
+  constructor() {
+    this.ctx = null;
+    this.masterGain = null;
+    this.ambienceOsc = null;
+    this.muted = false;
+    this.volume = 0.5;
+  }
+
+  _ensureContext() {
+    if (this.muted) return false;
+    if (!this.ctx) {
+      const AudioCtx = window.AudioContext || window.webkitAudioContext;
+      if (!AudioCtx) return false;
+      try {
+        this.ctx = new AudioCtx();
+        this.masterGain = this.ctx.createGain();
+        this.masterGain.gain.value = this.volume;
+        this.masterGain.connect(this.ctx.destination);
+      } catch (_) {
+        return false;
+      }
+    }
+    if (this.ctx.state === 'suspended') {
+      this.ctx.resume().catch(() => {});
+    }
+    return true;
+  }
+
+  startAmbience() {
+    if (!this._ensureContext() || this.ambienceOsc) return;
+    try {
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.value = 55;
+      gain.gain.value = 0.04;
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start();
+      this.ambienceOsc = osc;
+    } catch (_) {
+      // Ignore audio errors
+    }
+  }
+
+  setMuted(muted) {
+    this.muted = Boolean(muted);
+    if (this.masterGain && this.ctx) {
+      this.masterGain.gain.setValueAtTime(this.muted ? 0 : this.volume, this.ctx.currentTime);
+    }
+  }
+
+  setVolume(vol) {
+    this.volume = Math.max(0, Math.min(1, Number(vol) || 0));
+    if (this.masterGain && this.ctx && !this.muted) {
+      this.masterGain.gain.setValueAtTime(this.volume, this.ctx.currentTime);
+    }
+  }
+
+  _tone(freq, endFreq, duration, type = 'sine', gainVal = 0.14) {
+    if (!this._ensureContext()) return;
+    try {
+      const now = this.ctx.currentTime;
+      const osc = this.ctx.createOscillator();
+      const gain = this.ctx.createGain();
+      osc.type = type;
+      osc.frequency.setValueAtTime(freq, now);
+      if (endFreq !== freq) {
+        osc.frequency.exponentialRampToValueAtTime(Math.max(20, endFreq), now + duration);
+      }
+      gain.gain.setValueAtTime(gainVal, now);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + duration);
+      osc.connect(gain);
+      gain.connect(this.masterGain);
+      osc.start(now);
+      osc.stop(now + duration);
+    } catch (_) {
+      // Ignore audio errors
+    }
+  }
+
+  playFire() { this._tone(680, 240, 0.11, 'triangle', 0.12); }
+  playPulse() { this._tone(220, 620, 0.32, 'sine', 0.18); }
+  playIntercept() { this._tone(440, 880, 0.14, 'sine', 0.14); }
+  playImpact() { this._tone(130, 42, 0.28, 'sawtooth', 0.22); }
+  playWarning() { this._tone(520, 440, 0.14, 'square', 0.06); }
+  playLowHealth() { this._tone(310, 260, 0.18, 'sawtooth', 0.09); }
+  playGeometryShift() { this._tone(190, 280, 0.28, 'triangle', 0.12); }
+  playCountdown() { this._tone(740, 740, 0.08, 'sine', 0.09); }
+  playVictory() {
+    this._tone(440, 554, 0.16, 'triangle', 0.15);
+    setTimeout(() => this._tone(659, 880, 0.26, 'triangle', 0.16), 140);
+  }
+  playFailure() {
+    this._tone(240, 95, 0.42, 'sawtooth', 0.18);
   }
 }
 
@@ -208,22 +276,18 @@ class InputHandler {
     this.justPressed = new Set();
     this.pointer = {
       active: false,
-      justPressed: false,
-      rightBoost: false,
-      clientX: 0,
-      clientY: 0,
-      logicalX: null,
-      logicalY: null
+      fireHeld: false,
+      fireJustPressed: false,
+      pulseJustPressed: false,
+      logicalX: CONFIG.PLANET.X,
+      logicalY: CONFIG.PLANET.Y - 120
     };
 
     this._onKeyDown = (e) => {
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
         e.preventDefault();
       }
-      // Prevent duplicate action triggers from OS key auto-repeat
-      if (e.repeat) {
-        return;
-      }
+      if (e.repeat) return;
       if (!this.keys.has(e.code)) {
         this.justPressed.add(e.code);
       }
@@ -238,109 +302,90 @@ class InputHandler {
       if (this.canvas && typeof this.canvas.focus === 'function') {
         this.canvas.focus({ preventScroll: true });
       }
+      this.updatePointer(e);
       if (e.button === 2) {
-        this.pointer.rightBoost = true;
+        this.pointer.pulseJustPressed = true;
       } else {
-        if (!this.pointer.active) {
-          this.pointer.justPressed = true;
-        }
-        this.pointer.active = true;
+        this.pointer.fireHeld = true;
+        this.pointer.fireJustPressed = true;
       }
-      this.updatePointerFromEvent(e);
     };
 
     this._onPointerMove = (e) => {
-      if (this.pointer.active || this.pointer.rightBoost) {
-        this.updatePointerFromEvent(e);
-      }
+      this.pointer.active = true;
+      this.updatePointer(e);
     };
 
     this._onPointerUp = (e) => {
-      if (e.button === 2) {
-        this.pointer.rightBoost = false;
-      } else {
-        this.pointer.active = false;
-        this.pointer.logicalX = null;
-        this.pointer.logicalY = null;
+      if (e.button !== 2) {
+        this.pointer.fireHeld = false;
       }
     };
 
-    this._onContextMenu = (e) => {
-      e.preventDefault();
-    };
+    this._onContextMenu = (e) => e.preventDefault();
 
-    this._onWindowBlur = () => {
+    this._onBlur = () => {
       this.resetAllInputs();
-      if (this.onFocusLost) {
-        this.onFocusLost(false);
-      }
+      if (this.onFocusLost) this.onFocusLost(false);
     };
 
-    this._onVisibilityChange = () => {
+    this._onVisibility = () => {
       if (typeof document !== 'undefined' && document.hidden) {
         this.resetAllInputs();
-        if (this.onFocusLost) {
-          this.onFocusLost(true);
-        }
+        if (this.onFocusLost) this.onFocusLost(true);
       }
     };
 
     window.addEventListener('keydown', this._onKeyDown);
     window.addEventListener('keyup', this._onKeyUp);
-    window.addEventListener('blur', this._onWindowBlur);
+    window.addEventListener('blur', this._onBlur);
     if (typeof document !== 'undefined') {
-      document.addEventListener('visibilitychange', this._onVisibilityChange);
+      document.addEventListener('visibilitychange', this._onVisibility);
     }
     this.canvas.addEventListener('pointerdown', this._onPointerDown);
     this.canvas.addEventListener('contextmenu', this._onContextMenu);
     window.addEventListener('pointermove', this._onPointerMove);
     window.addEventListener('pointerup', this._onPointerUp);
-    window.addEventListener('pointercancel', this._onWindowBlur);
+    window.addEventListener('pointercancel', this._onBlur);
   }
 
   destroy() {
     window.removeEventListener('keydown', this._onKeyDown);
     window.removeEventListener('keyup', this._onKeyUp);
-    window.removeEventListener('blur', this._onWindowBlur);
+    window.removeEventListener('blur', this._onBlur);
     if (typeof document !== 'undefined') {
-      document.removeEventListener('visibilitychange', this._onVisibilityChange);
+      document.removeEventListener('visibilitychange', this._onVisibility);
     }
     this.canvas.removeEventListener('pointerdown', this._onPointerDown);
     this.canvas.removeEventListener('contextmenu', this._onContextMenu);
     window.removeEventListener('pointermove', this._onPointerMove);
     window.removeEventListener('pointerup', this._onPointerUp);
-    window.removeEventListener('pointercancel', this._onWindowBlur);
+    window.removeEventListener('pointercancel', this._onBlur);
   }
 
   resetAllInputs() {
     this.keys.clear();
     this.justPressed.clear();
-    this.pointer.active = false;
-    this.pointer.justPressed = false;
-    this.pointer.rightBoost = false;
-    this.pointer.logicalX = null;
-    this.pointer.logicalY = null;
+    this.pointer.fireHeld = false;
+    this.pointer.fireJustPressed = false;
+    this.pointer.pulseJustPressed = false;
   }
 
   clientToLogical(clientX, clientY) {
     const rect = this.canvas.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) {
-      return { x: null, y: null };
+      return { x: CONFIG.PLANET.X, y: CONFIG.PLANET.Y - 120 };
     }
-    const rawX = ((clientX - rect.left) / rect.width) * CONFIG.LOGICAL_WIDTH;
-    const rawY = ((clientY - rect.top) / rect.height) * CONFIG.LOGICAL_HEIGHT;
     return {
-      x: Math.max(0, Math.min(CONFIG.LOGICAL_WIDTH, rawX)),
-      y: Math.max(0, Math.min(CONFIG.LOGICAL_HEIGHT, rawY))
+      x: Math.max(0, Math.min(CONFIG.LOGICAL_WIDTH, ((clientX - rect.left) / rect.width) * CONFIG.LOGICAL_WIDTH)),
+      y: Math.max(0, Math.min(CONFIG.LOGICAL_HEIGHT, ((clientY - rect.top) / rect.height) * CONFIG.LOGICAL_HEIGHT))
     };
   }
 
-  updatePointerFromEvent(e) {
-    this.pointer.clientX = e.clientX;
-    this.pointer.clientY = e.clientY;
-    const logical = this.clientToLogical(e.clientX, e.clientY);
-    this.pointer.logicalX = logical.x;
-    this.pointer.logicalY = logical.y;
+  updatePointer(e) {
+    const pos = this.clientToLogical(e.clientX, e.clientY);
+    this.pointer.logicalX = pos.x;
+    this.pointer.logicalY = pos.y;
   }
 
   isDown(code) {
@@ -355,9 +400,17 @@ class InputHandler {
     return false;
   }
 
-  consumePointerJustPressed() {
-    if (this.pointer.justPressed) {
-      this.pointer.justPressed = false;
+  consumePointerFire() {
+    if (this.pointer.fireJustPressed) {
+      this.pointer.fireJustPressed = false;
+      return true;
+    }
+    return false;
+  }
+
+  consumePointerPulse() {
+    if (this.pointer.pulseJustPressed) {
+      this.pointer.pulseJustPressed = false;
       return true;
     }
     return false;
@@ -365,89 +418,105 @@ class InputHandler {
 
   clearFrameJustPressed() {
     this.justPressed.clear();
-    this.pointer.justPressed = false;
+    this.pointer.fireJustPressed = false;
+    this.pointer.pulseJustPressed = false;
   }
 
-  getSteeringAxis(playerX) {
+  getTurretRotateAxis() {
     let axis = 0;
     if (this.isDown('ArrowLeft') || this.isDown('KeyA')) axis -= 1;
     if (this.isDown('ArrowRight') || this.isDown('KeyD')) axis += 1;
-
-    if (axis === 0 && this.pointer.active && this.pointer.logicalX !== null) {
-      const diff = this.pointer.logicalX - playerX;
-      if (Math.abs(diff) > 10) {
-        axis = Math.max(-1, Math.min(1, diff / 80));
-      }
-    }
     return axis;
   }
 
-  getThrottleAxis(playerY = CONFIG.LOGICAL_HEIGHT * 0.74) {
-    let axis = 0;
-    if (this.isDown('ArrowUp') || this.isDown('KeyW')) axis += 1;
-    if (this.isDown('ArrowDown') || this.isDown('KeyS')) axis -= 1;
-
-    if (axis === 0 && this.pointer.active && this.pointer.logicalY !== null) {
-      const diffY = playerY - this.pointer.logicalY;
-      if (diffY > 35) {
-        axis = 1;
-      } else if (diffY < -55) {
-        axis = -1;
-      } else {
-        axis = 0.5;
-      }
-    }
-    return axis;
+  wantsFire() {
+    return this.isDown('Space') || this.isDown('KeyW') || this.isDown('ArrowUp') || this.pointer.fireHeld;
   }
 
-  isBoosting() {
-    return (
-      this.isDown('Space') ||
-      this.isDown('ShiftLeft') ||
-      this.isDown('ShiftRight') ||
-      this.pointer.rightBoost
+  wantsPulse() {
+    return this.consumeJustPressed('KeyE') || this.consumePointerPulse();
+  }
+}
+
+class SpaceBackground {
+  constructor() {
+    this.stars = [];
+    for (let i = 0; i < 110; i += 1) {
+      this.stars.push({
+        x: Math.random() * CONFIG.LOGICAL_WIDTH,
+        y: Math.random() * CONFIG.LOGICAL_HEIGHT,
+        r: 0.7 + Math.random() * 1.6,
+        phase: Math.random() * Math.PI * 2,
+        speed: 0.8 + Math.random() * 1.8
+      });
+    }
+  }
+
+  update(dt) {
+    for (const s of this.stars) {
+      s.phase += dt * s.speed;
+    }
+  }
+
+  render(ctx) {
+    const bgGrad = ctx.createRadialGradient(
+      CONFIG.PLANET.X,
+      CONFIG.PLANET.Y,
+      60,
+      CONFIG.PLANET.X,
+      CONFIG.PLANET.Y,
+      720
     );
-  }
+    bgGrad.addColorStop(0, '#0f1b3d');
+    bgGrad.addColorStop(0.55, '#070d1f');
+    bgGrad.addColorStop(1, '#03050d');
+    ctx.fillStyle = bgGrad;
+    ctx.fillRect(0, 0, CONFIG.LOGICAL_WIDTH, CONFIG.LOGICAL_HEIGHT);
 
-  getInputSnapshot(playerX, playerY) {
-    return {
-      steerAxis: this.getSteeringAxis(playerX),
-      throttleAxis: this.getThrottleAxis(playerY),
-      boostActive: this.isBoosting(),
-      pointerActive: this.pointer.active,
-      pointerLogicalX: this.pointer.logicalX,
-      pointerLogicalY: this.pointer.logicalY,
-      activeKeys: Array.from(this.keys)
-    };
+    for (const s of this.stars) {
+      const alpha = 0.35 + 0.55 * (0.5 + 0.5 * Math.sin(s.phase));
+      ctx.fillStyle = `rgba(226, 232, 240, ${alpha})`;
+      ctx.beginPath();
+      ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+      ctx.fill();
+    }
   }
 }
 
 class ParticleSystem {
   constructor() {
     this.particles = [];
+    this.rings = [];
+    this.texts = [];
   }
 
-  emit(x, y, vx, vy, radius, color, life) {
-    this.particles.push({ x, y, vx, vy, radius, color, life, maxLife: life });
-  }
-
-  emitSplash(x, y, count = 8, color = 'rgba(224, 242, 254, 0.85)') {
+  emitBurst(x, y, color, count = 12, speed = 160) {
+    if (this.particles.length > 220) return;
     for (let i = 0; i < count; i += 1) {
-      const angle = Math.random() * Math.PI * 2;
-      const speed = 40 + Math.random() * 140;
-      this.emit(
+      const a = Math.random() * Math.PI * 2;
+      const v = speed * (0.4 + Math.random() * 0.7);
+      this.particles.push({
         x,
         y,
-        Math.cos(angle) * speed,
-        Math.sin(angle) * speed,
-        2 + Math.random() * 4,
+        vx: Math.cos(a) * v,
+        vy: Math.sin(a) * v,
+        r: 1.8 + Math.random() * 3,
         color,
-        0.35 + Math.random() * 0.3
-      );
+        life: 0.35 + Math.random() * 0.3,
+        maxLife: 0.65
+      });
     }
   }
 
-  update(dt, scrollSpeed) {
+  emitRing(x, y, maxRadius, color) {
+    this.rings.push({ x, y, r: 20, maxRadius, color, life: 0.42, maxLife: 0.42 });
+  }
+
+  emitText(x, y, text, color) {
+    this.texts.push({ x, y, text, color, life: 0.85, maxLife: 0.85 });
+  }
+
+  update(dt) {
     for (let i = this.particles.length - 1; i >= 0; i -= 1) {
       const p = this.particles[i];
       p.life -= dt;
@@ -456,1047 +525,582 @@ class ParticleSystem {
         continue;
       }
       p.x += p.vx * dt;
-      p.y += (p.vy + scrollSpeed * 0.45) * dt;
+      p.y += p.vy * dt;
+      p.vx *= 0.96;
+      p.vy *= 0.96;
+    }
+
+    for (let i = this.rings.length - 1; i >= 0; i -= 1) {
+      const r = this.rings[i];
+      r.life -= dt;
+      if (r.life <= 0) {
+        this.rings.splice(i, 1);
+        continue;
+      }
+      const progress = 1 - r.life / r.maxLife;
+      r.r = 20 + (r.maxRadius - 20) * progress;
+    }
+
+    for (let i = this.texts.length - 1; i >= 0; i -= 1) {
+      const t = this.texts[i];
+      t.life -= dt;
+      t.y -= 28 * dt;
+      if (t.life <= 0) {
+        this.texts.splice(i, 1);
+      }
     }
   }
 
   render(ctx) {
     for (const p of this.particles) {
-      const alpha = Math.max(0, p.life / p.maxLife);
-      ctx.save();
-      ctx.globalAlpha = alpha;
+      ctx.globalAlpha = Math.max(0, p.life / p.maxLife);
       ctx.fillStyle = p.color;
       ctx.beginPath();
-      ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+      ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
       ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    for (const r of this.rings) {
+      ctx.save();
+      ctx.globalAlpha = Math.max(0, r.life / r.maxLife);
+      ctx.strokeStyle = r.color;
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.arc(r.x, r.y, r.r, 0, Math.PI * 2);
+      ctx.stroke();
+      ctx.restore();
+    }
+
+    for (const t of this.texts) {
+      ctx.save();
+      ctx.globalAlpha = Math.min(1, (t.life / t.maxLife) * 1.4);
+      ctx.font = 'bold 14px "Segoe UI", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = t.color;
+      ctx.fillText(t.text, t.x, t.y);
       ctx.restore();
     }
   }
 
   clear() {
     this.particles.length = 0;
+    this.rings.length = 0;
+    this.texts.length = 0;
   }
 }
 
-class RiverScene {
-  constructor() {
-    this.scrollOffset = 0;
-    this.time = 0;
-    this.ripples = [];
-    this.flowChevrons = [];
-    this.currentZones = [];
-    this.trees = [];
-    this.bankTufts = [];
-    this._initDecor();
-  }
-
-  _initDecor() {
-    this.ripples = [];
-    for (let i = 0; i < CONFIG.WATER.RIPPLE_COUNT; i += 1) {
-      this.ripples.push({
-        xNorm: 0.05 + Math.random() * 0.9,
-        y: Math.random() * CONFIG.LOGICAL_HEIGHT,
-        length: 28 + Math.random() * 44,
-        speedScale: 0.85 + Math.random() * 0.45,
-        alpha: 0.16 + Math.random() * 0.18
-      });
-    }
-
-    // Animated directional flow chevrons (3 clean lanes)
-    this.flowChevrons = [];
-    const lanes = [0.22, 0.5, 0.78];
-    for (const lane of lanes) {
-      for (let i = 0; i < 4; i += 1) {
-        this.flowChevrons.push({
-          xNorm: lane,
-          y: (i / 4) * CONFIG.LOGICAL_HEIGHT + Math.random() * 40,
-          speedScale: lane === 0.5 ? 1.25 : 0.95
-        });
-      }
-    }
-
-    // Distinct directional current zones: favorable, opposing, and cross currents
-    this.currentZones = [
-      { kind: 'favorable', xNorm: 0.5, y: 110, width: 132, height: 240, dirX: 0, dirY: 1, strength: 135, speedBias: 85, flowPhase: 0 },
-      { kind: 'cross_right', xNorm: 0.28, y: 410, width: 145, height: 185, dirX: 0.94, dirY: 0.2, strength: 250, speedBias: 15, flowPhase: 0.3 },
-      { kind: 'opposing', xNorm: 0.72, y: 650, width: 125, height: 210, dirX: 0, dirY: -1, strength: 145, speedBias: -75, flowPhase: 0.6 },
-      { kind: 'cross_left', xNorm: 0.55, y: 920, width: 145, height: 185, dirX: -0.94, dirY: 0.2, strength: 250, speedBias: 15, flowPhase: 0.15 }
-    ];
-
-    this.trees = [];
-    const count = Math.ceil(CONFIG.LOGICAL_HEIGHT / CONFIG.WATER.BANK_TREE_SPACING) + 2;
-    for (let i = 0; i < count; i += 1) {
-      this.trees.push({
-        y: i * CONFIG.WATER.BANK_TREE_SPACING,
-        leftOffset: 34 + Math.random() * 72,
-        rightOffset: 34 + Math.random() * 72,
-        radius: 20 + Math.random() * 14,
-        hasRock: Math.random() < 0.45
-      });
-    }
-
-    this.bankTufts = [];
-    for (let i = 0; i < 18; i += 1) {
-      this.bankTufts.push({
-        side: i % 2 === 0 ? -1 : 1,
-        offset: 28 + Math.random() * 90,
-        y: Math.random() * CONFIG.LOGICAL_HEIGHT,
-        size: 6 + Math.random() * 6
-      });
-    }
-  }
-
-  getRiverBounds(levelConfig) {
-    const riverWidth = CONFIG.LOGICAL_WIDTH * levelConfig.riverWidthRatio;
-    const left = (CONFIG.LOGICAL_WIDTH - riverWidth) * 0.5;
-    const right = left + riverWidth;
-    return { left, right, width: riverWidth };
-  }
-
-  _getBankContour(y, side) {
-    const phase = (y - this.scrollOffset) * 0.0085;
-    return Math.sin(phase + (side > 0 ? 1.4 : 0)) * 10;
-  }
-
-  getChannelBoundsAt(y, levelConfig) {
-    const base = this.getRiverBounds(levelConfig);
-    const left = base.left + this._getBankContour(y, -1);
-    const right = base.right + this._getBankContour(y, 1);
-    return { left, right, width: right - left };
-  }
-
-  getCurrentForceAt(x, y, levelConfig) {
-    const { left, width } = this.getRiverBounds(levelConfig);
-    for (const cz of this.currentZones) {
-      const cx = left + cz.xNorm * width;
-      if (
-        Math.abs(x - cx) <= cz.width * 0.5 &&
-        y >= cz.y &&
-        y <= cz.y + cz.height
-      ) {
-        return {
-          fx: cz.dirX * cz.strength,
-          fy: cz.dirY * cz.strength,
-          speedBias: cz.speedBias,
-          kind: cz.kind
-        };
-      }
-    }
-    return { fx: 0, fy: 0, speedBias: 0, kind: null };
-  }
-
-  update(dt, flowSpeed) {
-    this.time += dt;
-    this.scrollOffset = (this.scrollOffset + flowSpeed * dt) % (Math.PI * 2 / 0.0085);
-
-    for (const r of this.ripples) {
-      r.y += flowSpeed * r.speedScale * dt;
-      if (r.y > CONFIG.LOGICAL_HEIGHT + 50) {
-        r.y = -50;
-        r.xNorm = 0.05 + Math.random() * 0.9;
-      }
-    }
-
-    for (const c of this.flowChevrons) {
-      c.y += flowSpeed * c.speedScale * dt;
-      if (c.y > CONFIG.LOGICAL_HEIGHT + 30) {
-        c.y = -30;
-      }
-    }
-
-    for (const cz of this.currentZones) {
-      cz.y += flowSpeed * 0.85 * dt;
-      cz.flowPhase = (cz.flowPhase + dt * 1.4) % 1;
-      if (cz.y > CONFIG.LOGICAL_HEIGHT + 60) {
-        cz.y = -cz.height - 120;
-        cz.xNorm = 0.22 + Math.random() * 0.56;
-      }
-    }
-
-    const wrapHeight = (Math.ceil(CONFIG.LOGICAL_HEIGHT / CONFIG.WATER.BANK_TREE_SPACING) + 2) * CONFIG.WATER.BANK_TREE_SPACING;
-    for (const t of this.trees) {
-      t.y += flowSpeed * dt;
-      if (t.y > CONFIG.LOGICAL_HEIGHT + 60) {
-        t.y -= wrapHeight;
-      }
-    }
-
-    for (const tuft of this.bankTufts) {
-      tuft.y += flowSpeed * dt;
-      if (tuft.y > CONFIG.LOGICAL_HEIGHT + 20) {
-        tuft.y = -20;
-      }
-    }
-  }
-
-  render(ctx, levelConfig, distanceRemaining) {
-    const { left, right, width } = this.getRiverBounds(levelConfig);
-    const { palette } = levelConfig;
-
-    // 1. Outer layered riverbank terrain
-    ctx.fillStyle = palette.bank;
-    ctx.fillRect(0, 0, CONFIG.LOGICAL_WIDTH, CONFIG.LOGICAL_HEIGHT);
-
-    // Subtle grass tufts on banks
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
-    for (const tuft of this.bankTufts) {
-      const tx = tuft.side < 0
-        ? Math.max(12, left - 28 - tuft.offset)
-        : Math.min(CONFIG.LOGICAL_WIDTH - 12, right + 28 + tuft.offset);
-      ctx.beginPath();
-      ctx.ellipse(tx, tuft.y, tuft.size * 1.4, tuft.size * 0.7, 0, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // 2. Contoured sandy/rocky shoreline + water channel
-    const step = 24;
-    const shoreWidth = 22;
-
-    // Shoreline polygon
-    ctx.fillStyle = palette.shore;
-    ctx.beginPath();
-    ctx.moveTo(left - shoreWidth + this._getBankContour(0, -1), 0);
-    for (let y = step; y <= CONFIG.LOGICAL_HEIGHT; y += step) {
-      ctx.lineTo(left - shoreWidth + this._getBankContour(y, -1), y);
-    }
-    for (let y = CONFIG.LOGICAL_HEIGHT; y >= 0; y -= step) {
-      ctx.lineTo(right + shoreWidth + this._getBankContour(y, 1), y);
-    }
-    ctx.closePath();
-    ctx.fill();
-
-    // Water channel polygon with depth gradient
-    const waterGrad = ctx.createLinearGradient(left, 0, right, 0);
-    waterGrad.addColorStop(0, palette.waterTop);
-    waterGrad.addColorStop(0.5, palette.waterBottom);
-    waterGrad.addColorStop(1, palette.waterTop);
-
-    ctx.save();
-    ctx.beginPath();
-    ctx.moveTo(left + this._getBankContour(0, -1), 0);
-    for (let y = step; y <= CONFIG.LOGICAL_HEIGHT; y += step) {
-      ctx.lineTo(left + this._getBankContour(y, -1), y);
-    }
-    for (let y = CONFIG.LOGICAL_HEIGHT; y >= 0; y -= step) {
-      ctx.lineTo(right + this._getBankContour(y, 1), y);
-    }
-    ctx.closePath();
-    ctx.fillStyle = waterGrad;
-    ctx.fill();
-    ctx.clip();
-
-    // 3. Directional Current Zones (favorable, opposing, and cross currents)
-    for (const cz of this.currentZones) {
-      const cx = left + cz.xNorm * width;
-      const zoneLeft = cx - cz.width * 0.5;
-      const isFavorable = cz.kind === 'favorable';
-      const isOpposing = cz.kind === 'opposing';
-
-      const rgb = isFavorable
-        ? '56, 189, 248'
-        : isOpposing
-          ? '251, 146, 60'
-          : '250, 204, 21';
-
-      const czGrad = ctx.createLinearGradient(0, cz.y, 0, cz.y + cz.height);
-      czGrad.addColorStop(0, `rgba(${rgb}, 0)`);
-      czGrad.addColorStop(0.18, `rgba(${rgb}, 0.18)`);
-      czGrad.addColorStop(0.82, `rgba(${rgb}, 0.18)`);
-      czGrad.addColorStop(1, `rgba(${rgb}, 0)`);
-
-      ctx.fillStyle = czGrad;
-      ctx.fillRect(zoneLeft, cz.y, cz.width, cz.height);
-
-      // Subtle dashed zone borders
-      ctx.strokeStyle = `rgba(${rgb}, 0.42)`;
-      ctx.lineWidth = 1.5;
-      ctx.setLineDash([7, 9]);
-      ctx.beginPath();
-      ctx.moveTo(zoneLeft, cz.y + 16);
-      ctx.lineTo(zoneLeft, cz.y + cz.height - 16);
-      ctx.moveTo(zoneLeft + cz.width, cz.y + 16);
-      ctx.lineTo(zoneLeft + cz.width, cz.y + cz.height - 16);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      // Animated directional flow chevrons inside the zone
-      const angle = Math.atan2(cz.dirY, cz.dirX);
-      const cols = 2;
-      const rows = 4;
-      ctx.strokeStyle = `rgba(${rgb}, 0.78)`;
-      ctx.lineWidth = 2.4;
-      for (let r = 0; r < rows; r += 1) {
-        for (let c = 0; c < cols; c += 1) {
-          const tRow = ((r + cz.flowPhase * (cz.dirY < 0 ? -1 : 1) + rows) % rows) / rows;
-          const tCol = Math.abs(cz.dirX) > 0.3
-            ? ((c + cz.flowPhase * Math.sign(cz.dirX) + cols) % cols) / cols
-            : (c + 0.5) / cols;
-          const ax = zoneLeft + 20 + tCol * (cz.width - 40);
-          const ay = cz.y + 24 + tRow * (cz.height - 48);
-
-          ctx.save();
-          ctx.translate(ax, ay);
-          ctx.rotate(angle);
-          ctx.beginPath();
-          ctx.moveTo(-6, -7);
-          ctx.lineTo(5, 0);
-          ctx.lineTo(-6, 7);
-          ctx.stroke();
-          ctx.restore();
-        }
-      }
-    }
-
-    // 4. Flowing water streamlines
-    ctx.lineWidth = 2;
-    ctx.lineCap = 'round';
-    for (const r of this.ripples) {
-      const rx = left + r.xNorm * width;
-      ctx.strokeStyle = `rgba(186, 230, 253, ${r.alpha})`;
-      ctx.beginPath();
-      ctx.moveTo(rx, r.y);
-      ctx.lineTo(rx, r.y + r.length);
-      ctx.stroke();
-    }
-
-    // 5. Ambient downstream directional flow chevrons
-    ctx.lineWidth = 2.2;
-    for (const c of this.flowChevrons) {
-      const cx = left + c.xNorm * width;
-      const force = this.getCurrentForceAt(cx, c.y, levelConfig);
-      if (force.kind !== null) continue; // Zone renders its own directional chevrons
-      ctx.strokeStyle = 'rgba(186, 230, 253, 0.26)';
-      ctx.beginPath();
-      ctx.moveTo(cx - 10, c.y - 6);
-      ctx.lineTo(cx, c.y + 4);
-      ctx.lineTo(cx + 10, c.y - 6);
-      ctx.stroke();
-    }
-
-    // 6. Visible Finish Area when approaching end of level
-    if (distanceRemaining <= 520) {
-      const finishY = CONFIG.LOGICAL_HEIGHT * 0.72 - distanceRemaining * 1.1;
-      if (finishY > -90 && finishY < CONFIG.LOGICAL_HEIGHT + 90) {
-        this._renderFinishArea(ctx, left, right, width, finishY);
-      }
-    }
-
-    // Gentle shoreline foam
-    ctx.strokeStyle = 'rgba(224, 242, 254, 0.28)';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(left + this._getBankContour(0, -1) + 2, 0);
-    for (let y = step; y <= CONFIG.LOGICAL_HEIGHT; y += step) {
-      ctx.lineTo(left + this._getBankContour(y, -1) + 2, y);
-    }
-    ctx.moveTo(right + this._getBankContour(0, 1) - 2, 0);
-    for (let y = step; y <= CONFIG.LOGICAL_HEIGHT; y += step) {
-      ctx.lineTo(right + this._getBankContour(y, 1) - 2, y);
-    }
-    ctx.stroke();
-
-    ctx.restore();
-
-    // 7. Layered bankside trees and shoreline boulders
-    for (const t of this.trees) {
-      const lx = Math.max(26, left - shoreWidth - t.leftOffset);
-      const rx = Math.min(CONFIG.LOGICAL_WIDTH - 26, right + shoreWidth + t.rightOffset);
-      this._renderTree(ctx, lx, t.y, t.radius, palette);
-      this._renderTree(ctx, rx, t.y, t.radius, palette);
-
-      if (t.hasRock) {
-        ctx.fillStyle = '#64748b';
-        ctx.beginPath();
-        ctx.arc(left - 10, t.y + 18, 7, 0, Math.PI * 2);
-        ctx.arc(right + 10, t.y - 14, 6, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-  }
-
-  _renderTree(ctx, x, y, radius, palette) {
-    ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
-    ctx.beginPath();
-    ctx.arc(x + 5, y + 6, radius, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = palette.treeDark;
-    ctx.beginPath();
-    ctx.arc(x, y, radius, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = palette.treeLight;
-    ctx.beginPath();
-    ctx.arc(x - radius * 0.18, y - radius * 0.18, radius * 0.65, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
-    ctx.beginPath();
-    ctx.arc(x - radius * 0.26, y - radius * 0.28, radius * 0.3, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  _renderFinishArea(ctx, left, right, width, y) {
-    // Celebratory finish zone tint beyond the line
-    const zoneGrad = ctx.createLinearGradient(0, y - 90, 0, y);
-    zoneGrad.addColorStop(0, 'rgba(52, 211, 153, 0.28)');
-    zoneGrad.addColorStop(1, 'rgba(52, 211, 153, 0.05)');
-    ctx.fillStyle = zoneGrad;
-    ctx.fillRect(left, y - 90, width, 90);
-
-    // Checkered finish banner
-    const squares = 18;
-    const sqW = width / squares;
-    for (let i = 0; i < squares; i += 1) {
-      ctx.fillStyle = i % 2 === 0 ? '#ffffff' : '#0f172a';
-      ctx.fillRect(left + i * sqW, y - 10, sqW, 10);
-      ctx.fillStyle = i % 2 === 0 ? '#0f172a' : '#ffffff';
-      ctx.fillRect(left + i * sqW, y, sqW, 10);
-    }
-
-    // Center "FINISH" pill
-    ctx.save();
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
-    ctx.strokeStyle = '#fbbf24';
-    ctx.lineWidth = 2;
-    const labelW = 104;
-    const labelH = 24;
-    const cx = left + width * 0.5;
-    ctx.beginPath();
-    ctx.roundRect(cx - labelW * 0.5, y - labelH * 0.5, labelW, labelH, 6);
-    ctx.fill();
-    ctx.stroke();
-
-    ctx.fillStyle = '#fef08a';
-    ctx.font = 'bold 12px "Segoe UI", sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText('FINISH', cx, y + 1);
-    ctx.restore();
-
-    // Anchor buoys on left and right banks
-    for (const bx of [left + 14, right - 14]) {
-      ctx.fillStyle = '#ef4444';
-      ctx.beginPath();
-      ctx.arc(bx, y, 10, 0, Math.PI * 2);
-      ctx.fill();
-      ctx.strokeStyle = '#ffffff';
-      ctx.lineWidth = 2.5;
-      ctx.stroke();
-    }
-  }
-}
-
-class Canoe {
+class Planet {
   constructor() {
     this.reset();
   }
 
   reset() {
-    this.x = CONFIG.LOGICAL_WIDTH * 0.5;
-    this.y = CONFIG.LOGICAL_HEIGHT * 0.74;
-    this.vx = 0;
-    this.vy = 0;
-    this.forwardSpeed = CONFIG.PLAYER.BASE_FORWARD_SPEED;
-    this.angle = 0;
-    this.angularVelocity = 0;
-    this.health = CONFIG.PLAYER.MAX_HEALTH;
-    this.stamina = CONFIG.PLAYER.MAX_STAMINA;
-    this.invulnTimer = 0;
-    this.paddlePhase = 0;
-    this.bobPhase = 0;
-    this.isBoosting = false;
-
-    // Paddling rhythm timing mechanic
-    this.beatPhase = 0;
-    this.beatDuration = 1.0;
-    this.sweetSpotStart = 0.68;
-    this.sweetSpotEnd = 0.92;
-    this.strokeCooldown = 0;
-    this.strokeAuthorityTimer = 0;
-    this.lastStrokeResult = null;
-    this.feedbackTimer = 0;
+    this.x = CONFIG.PLANET.X;
+    this.y = CONFIG.PLANET.Y;
+    this.radius = CONFIG.PLANET.RADIUS;
+    this.health = CONFIG.PLANET.MAX_HEALTH;
+    this.rotation = 0;
+    this.aimAngle = -Math.PI * 0.5;
+    this.fireCooldown = 0;
+    this.pulseCooldown = 0;
+    this.hitFlashTimer = 0;
+    this.warningPulse = 0;
   }
 
-  evaluatePaddleStroke(particles, state = null) {
-    if (this.strokeCooldown > 0) return null;
-    this.strokeCooldown = 0.22;
+  update(dt, input, isPlaying) {
+    this.rotation += CONFIG.PLANET.ROTATION_SPEED * dt;
+    if (this.hitFlashTimer > 0) this.hitFlashTimer = Math.max(0, this.hitFlashTimer - dt);
+    if (this.fireCooldown > 0) this.fireCooldown = Math.max(0, this.fireCooldown - dt);
+    if (this.pulseCooldown > 0) this.pulseCooldown = Math.max(0, this.pulseCooldown - dt);
+    if (this.health <= CONFIG.PLANET.CRITICAL_HEALTH) {
+      this.warningPulse += dt * 6;
+    }
 
-    const cosA = Math.cos(this.angle);
-    const sinA = Math.sin(this.angle);
+    if (!isPlaying) return;
 
-    if (this.beatPhase >= this.sweetSpotStart && this.beatPhase <= this.sweetSpotEnd) {
-      const thrust = 95;
-      this.forwardSpeed = Math.min(
-        CONFIG.PLAYER.MAX_FORWARD_SPEED * CONFIG.PLAYER.BOOST_MULTIPLIER,
-        this.forwardSpeed + thrust * cosA
-      );
-      this.vx = Math.max(-CONFIG.PLAYER.MAX_VX, Math.min(CONFIG.PLAYER.MAX_VX, this.vx + thrust * sinA * 0.4));
-      this.angularVelocity *= 0.85;
-      this.strokeAuthorityTimer = 0.45;
-      this.stamina = Math.min(CONFIG.PLAYER.MAX_STAMINA, this.stamina + 6);
-      if (state) state.score += 25;
-      this.lastStrokeResult = 'PERFECT';
-      this.feedbackTimer = 0.85;
-      if (particles) {
-        particles.emitSplash(this.x, this.y + 18, 10, 'rgba(52, 211, 153, 0.9)');
+    const keyRot = input.getTurretRotateAxis();
+    if (keyRot !== 0) {
+      this.aimAngle += keyRot * CONFIG.DEFENSE.TURRET_ROTATE_SPEED * dt;
+    } else if (input.pointer.active) {
+      const dx = input.pointer.logicalX - this.x;
+      const dy = input.pointer.logicalY - this.y;
+      if (Math.hypot(dx, dy) > 8) {
+        this.aimAngle = Math.atan2(dy, dx);
       }
-      return 'PERFECT';
-    }
-
-    const result = this.beatPhase < this.sweetSpotStart ? 'EARLY' : 'LATE';
-    const weakThrust = 20;
-    this.forwardSpeed = Math.min(CONFIG.PLAYER.MAX_FORWARD_SPEED, this.forwardSpeed + weakThrust * cosA);
-    this.vx = Math.max(-CONFIG.PLAYER.MAX_VX, Math.min(CONFIG.PLAYER.MAX_VX, this.vx + weakThrust * sinA * 0.3));
-    this.angularVelocity += (result === 'EARLY' ? -0.16 : 0.16);
-    this.lastStrokeResult = result;
-    this.feedbackTimer = 0.75;
-    if (particles) {
-      particles.emitSplash(this.x, this.y + 18, 4, 'rgba(251, 191, 36, 0.65)');
-    }
-    return result;
-  }
-
-  updateIdle(dt) {
-    this.bobPhase += dt * 2.4;
-    this.paddlePhase += dt * 3.0;
-    this.angle = Math.sin(this.bobPhase) * 0.04;
-  }
-
-  update(dt, input, riverBounds, levelConfig, particles, currentForce = { fx: 0, fy: 0, speedBias: 0, kind: null }, state = null) {
-    this.bobPhase += dt * 4;
-    if (this.invulnTimer > 0) {
-      this.invulnTimer = Math.max(0, this.invulnTimer - dt);
-    }
-
-    // Advance rhythm beat & feedback timers
-    this.beatPhase = (this.beatPhase + dt / this.beatDuration) % 1;
-    if (this.strokeCooldown > 0) {
-      this.strokeCooldown = Math.max(0, this.strokeCooldown - dt);
-    }
-    if (this.strokeAuthorityTimer > 0) {
-      this.strokeAuthorityTimer = Math.max(0, this.strokeAuthorityTimer - dt);
-    }
-    if (this.feedbackTimer > 0) {
-      this.feedbackTimer = Math.max(0, this.feedbackTimer - dt);
-    }
-
-    // Evaluate timed paddle stroke on key tap or left-click
-    const tappedPaddle =
-      (typeof input.consumeJustPressed === 'function' && (input.consumeJustPressed('KeyW') || input.consumeJustPressed('ArrowUp'))) ||
-      (typeof input.consumePointerJustPressed === 'function' && input.consumePointerJustPressed());
-    if (tappedPaddle) {
-      this.evaluatePaddleStroke(particles, state);
-    }
-
-    const steer = input.getSteeringAxis(this.x);
-    const throttle = input.getThrottleAxis(this.y);
-
-    // Boost handling
-    const wantsBoost = input.isBoosting();
-    if (wantsBoost && this.stamina > 5) {
-      this.isBoosting = true;
-      this.stamina = Math.max(0, this.stamina - CONFIG.PLAYER.BOOST_STAMINA_COST * dt);
-    } else {
-      this.isBoosting = false;
-      this.stamina = Math.min(CONFIG.PLAYER.MAX_STAMINA, this.stamina + CONFIG.PLAYER.STAMINA_REGEN * dt);
-    }
-
-    // 1. Forward velocity with acceleration, deceleration, water-drag inertia & delta-time current force
-    const ambientCurrent = levelConfig.currentSpeed + currentForce.speedBias;
-    const currentCapBonus = Math.max(0, currentForce.speedBias);
-    const maxAllowed = (this.isBoosting
-      ? CONFIG.PLAYER.MAX_FORWARD_SPEED * CONFIG.PLAYER.BOOST_MULTIPLIER
-      : CONFIG.PLAYER.MAX_FORWARD_SPEED) + currentCapBonus;
-
-    if (this.isBoosting) {
-      this.forwardSpeed += CONFIG.PLAYER.FORWARD_ACCEL * 1.65 * dt;
-    } else if (throttle > 0) {
-      this.forwardSpeed += throttle * CONFIG.PLAYER.FORWARD_ACCEL * dt;
-    } else if (throttle < 0) {
-      this.forwardSpeed += throttle * CONFIG.PLAYER.BRAKE_DECEL * dt;
-    } else {
-      // Glide toward ambient river current speed using hydrodynamic drag
-      this.forwardSpeed += (ambientCurrent - this.forwardSpeed) * Math.min(1, CONFIG.PLAYER.WATER_DRAG * dt);
-    }
-    // Apply delta-time longitudinal current force (favorable > 0, opposing < 0)
-    this.forwardSpeed += currentForce.fy * dt;
-    this.forwardSpeed = Math.max(CONFIG.PLAYER.MIN_FORWARD_SPEED, Math.min(maxAllowed, this.forwardSpeed));
-
-    // 2. Boat steering torque + cross-current yaw torque + angular damping (yaw inertia)
-    const speedFactor = 0.65 + 0.35 * (this.forwardSpeed / CONFIG.PLAYER.MAX_FORWARD_SPEED);
-    const authorityMult = this.strokeAuthorityTimer > 0 ? 1.18 : 1.0;
-    const currentYawTorque = currentForce.fx * 0.0022;
-    this.angularVelocity += (steer * CONFIG.PLAYER.STEER_TORQUE * speedFactor * authorityMult + currentYawTorque) * dt;
-    this.angularVelocity -= this.angularVelocity * Math.min(1, CONFIG.PLAYER.ANGULAR_DAMPING * dt);
-    this.angularVelocity = Math.max(-CONFIG.PLAYER.MAX_ANGULAR_VEL, Math.min(CONFIG.PLAYER.MAX_ANGULAR_VEL, this.angularVelocity));
-    this.angle += this.angularVelocity * dt;
-
-    // Gentle self-righting keel torque when not steering
-    if (Math.abs(steer) < 0.05) {
-      this.angle -= this.angle * Math.min(1, 3.2 * dt);
-    }
-    this.angle = Math.max(-CONFIG.PLAYER.MAX_YAW, Math.min(CONFIG.PLAYER.MAX_YAW, this.angle));
-
-    // 3. Lateral velocity: hull heading projection + paddle thrust + cross-current drift + smooth drift recovery
-    const headingLateral = Math.sin(this.angle) * this.forwardSpeed * 0.72;
-    const paddleLateral = steer * CONFIG.PLAYER.STEER_ACCEL * authorityMult * (this.isBoosting ? 1.2 : 1.0);
-    const inCrossCurrent = Math.abs(currentForce.fx) > 1;
-    const lateralDrag = (!inCrossCurrent && Math.abs(steer) < 0.05)
-      ? CONFIG.PLAYER.DRIFT_RECOVERY_DRAG
-      : CONFIG.PLAYER.LATERAL_DRAG;
-
-    this.vx += (paddleLateral + headingLateral * 1.4 + currentForce.fx) * dt;
-    this.vx -= this.vx * Math.min(1, lateralDrag * dt);
-    this.vx = Math.max(-CONFIG.PLAYER.MAX_VX, Math.min(CONFIG.PLAYER.MAX_VX, this.vx));
-    if (!Number.isFinite(this.vx)) this.vx = 0;
-    this.x += this.vx * dt;
-
-    // Subtle vertical surge/setback inertia within playable screen bounds
-    const targetY = CONFIG.LOGICAL_HEIGHT * (this.isBoosting ? 0.69 : 0.74 - throttle * 0.045);
-    const desiredVy = (targetY - this.y) * 4.5;
-    this.vy += (desiredVy - this.vy) * Math.min(1, 6.0 * dt);
-    this.vy = Math.max(-CONFIG.PLAYER.MAX_VY, Math.min(CONFIG.PLAYER.MAX_VY, this.vy));
-    if (!Number.isFinite(this.vy)) this.vy = 0;
-    this.y = Math.max(120, Math.min(CONFIG.LOGICAL_HEIGHT - 70, this.y + this.vy * dt));
-
-    // 4. Strict river channel boundary enforcement (prevents leaving playable channel)
-    const halfW = CONFIG.PLAYER.WIDTH * 0.5 + 10;
-    if (this.x < riverBounds.left + halfW) {
-      this.x = riverBounds.left + halfW;
-      if (this.vx < 0) {
-        this.vx = Math.abs(this.vx) * 0.28;
-        this.angularVelocity = Math.max(0, this.angularVelocity);
-        particles.emitSplash(this.x - 10, this.y, 4, 'rgba(224, 242, 254, 0.7)');
-      }
-    } else if (this.x > riverBounds.right - halfW) {
-      this.x = riverBounds.right - halfW;
-      if (this.vx > 0) {
-        this.vx = -Math.abs(this.vx) * 0.28;
-        this.angularVelocity = Math.min(0, this.angularVelocity);
-        particles.emitSplash(this.x + 10, this.y, 4, 'rgba(224, 242, 254, 0.7)');
-      }
-    }
-
-    this.paddlePhase += dt * (this.isBoosting ? 14 : 6.5 + (this.forwardSpeed / 120));
-
-    // Wake particles
-    if (Math.random() < (this.isBoosting ? 0.85 : 0.45)) {
-      particles.emit(
-        this.x + (Math.random() - 0.5) * 14,
-        this.y + CONFIG.PLAYER.HEIGHT * 0.45,
-        (Math.random() - 0.5) * 24 - this.vx * 0.15,
-        35 + Math.random() * 40,
-        this.isBoosting ? 3.8 : 2.4,
-        this.isBoosting ? 'rgba(125, 211, 252, 0.8)' : 'rgba(224, 242, 254, 0.55)',
-        0.38
-      );
     }
   }
 
   takeDamage(amount) {
-    if (this.invulnTimer > 0) return false;
     this.health = Math.max(0, this.health - amount);
-    this.invulnTimer = CONFIG.PLAYER.INVULN_DURATION;
-    return true;
+    this.hitFlashTimer = 0.38;
+    return this.health <= 0;
   }
 
-  render(ctx, assets) {
-    if (this.invulnTimer > 0 && Math.floor(this.invulnTimer * 14) % 2 === 0) {
-      return;
-    }
-
-    const img = assets.get('canoe');
-    const w = CONFIG.PLAYER.WIDTH;
-    const h = CONFIG.PLAYER.HEIGHT;
-    const bobOffset = Math.sin(this.bobPhase) * 2;
-
-    ctx.save();
-    ctx.translate(this.x, this.y + bobOffset);
-    ctx.rotate(this.angle);
-
-    // Bow V-wake in the water
-    ctx.strokeStyle = this.isBoosting ? 'rgba(125, 211, 252, 0.7)' : 'rgba(224, 242, 254, 0.42)';
-    ctx.lineWidth = this.isBoosting ? 2.6 : 1.8;
-    ctx.beginPath();
-    ctx.moveTo(0, -h * 0.48);
-    ctx.lineTo(-w * 0.75, h * 0.38);
-    ctx.moveTo(0, -h * 0.48);
-    ctx.lineTo(w * 0.75, h * 0.38);
-    ctx.stroke();
-
-    // Paddle animation
-    const paddleSwing = Math.sin(this.paddlePhase) * 0.45;
-    ctx.save();
-    ctx.rotate(paddleSwing);
-    ctx.strokeStyle = '#fef3c7';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.moveTo(-26, -6);
-    ctx.lineTo(26, 6);
-    ctx.stroke();
-    ctx.fillStyle = '#0284c7';
-    ctx.fillRect(-30, -10, 8, 8);
-    ctx.fillRect(22, 2, 8, 8);
-    ctx.restore();
-
-    if (img) {
-      ctx.drawImage(img, -w * 0.5, -h * 0.5, w, h);
-    } else {
-      ctx.fillStyle = '#d97706';
-      ctx.fillRect(-w * 0.5, -h * 0.5, w, h);
-    }
-
-    ctx.restore();
-
-    // Floating stroke feedback near canoe
-    if (this.feedbackTimer > 0 && this.lastStrokeResult) {
-      const alpha = Math.min(1, this.feedbackTimer * 1.6);
-      const lift = (0.85 - this.feedbackTimer) * 22;
-      const color = this.lastStrokeResult === 'PERFECT'
-        ? `rgba(52, 211, 153, ${alpha})`
-        : this.lastStrokeResult === 'EARLY'
-          ? `rgba(251, 191, 36, ${alpha})`
-          : `rgba(251, 146, 60, ${alpha})`;
-      const label = this.lastStrokeResult === 'PERFECT' ? 'PERFECT STROKE!' : this.lastStrokeResult;
-      ctx.save();
-      ctx.font = 'bold 13px "Segoe UI", sans-serif';
-      ctx.textAlign = 'center';
-      ctx.fillStyle = color;
-      ctx.fillText(label, this.x, this.y - h * 0.68 - lift);
-      ctx.restore();
-    }
+  isCritical() {
+    return this.health <= CONFIG.PLANET.CRITICAL_HEALTH;
   }
 
-  renderRhythmCue(ctx) {
-    const barW = 240;
-    const barH = 14;
-    const x = (CONFIG.LOGICAL_WIDTH - barW) * 0.5;
-    const y = CONFIG.LOGICAL_HEIGHT - 68;
-
+  render(ctx, isPlaying) {
     ctx.save();
-    // Backdrop pill
-    ctx.fillStyle = 'rgba(7, 25, 33, 0.84)';
-    ctx.strokeStyle = 'rgba(155, 224, 255, 0.28)';
-    ctx.lineWidth = 1.5;
+    ctx.translate(this.x, this.y);
+
+    // Outer atmosphere glow
+    const isCrit = this.isCritical();
+    const glowAlpha = isCrit ? 0.28 + 0.16 * Math.sin(this.warningPulse) : 0.24;
+    const atmoGrad = ctx.createRadialGradient(0, 0, this.radius * 0.9, 0, 0, this.radius + 26);
+    atmoGrad.addColorStop(0, isCrit ? `rgba(248, 113, 113, ${glowAlpha})` : `rgba(56, 189, 248, ${glowAlpha})`);
+    atmoGrad.addColorStop(1, 'rgba(56, 189, 248, 0)');
+    ctx.fillStyle = atmoGrad;
     ctx.beginPath();
-    ctx.roundRect(x - 10, y - 22, barW + 20, barH + 30, 10);
+    ctx.arc(0, 0, this.radius + 26, 0, Math.PI * 2);
     ctx.fill();
+
+    // Planet body
+    const bodyGrad = ctx.createRadialGradient(-18, -18, 10, 0, 0, this.radius);
+    bodyGrad.addColorStop(0, '#38bdf8');
+    bodyGrad.addColorStop(0.55, '#0284c7');
+    bodyGrad.addColorStop(1, '#0c2d57');
+    ctx.fillStyle = bodyGrad;
+    ctx.beginPath();
+    ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    // Rotating surface continents clipped inside planet
+    ctx.save();
+    ctx.beginPath();
+    ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
+    ctx.clip();
+    ctx.rotate(this.rotation);
+    ctx.fillStyle = 'rgba(52, 211, 153, 0.36)';
+    ctx.beginPath();
+    ctx.ellipse(-18, -12, 24, 14, 0.4, 0, Math.PI * 2);
+    ctx.ellipse(22, 16, 20, 12, -0.3, 0, Math.PI * 2);
+    ctx.ellipse(10, -28, 14, 9, 0.2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Hit flash overlay
+    if (this.hitFlashTimer > 0) {
+      ctx.fillStyle = `rgba(248, 113, 113, ${this.hitFlashTimer * 1.4})`;
+      ctx.beginPath();
+      ctx.arc(0, 0, this.radius, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // Orbital defense ring
+    ctx.strokeStyle = 'rgba(125, 211, 252, 0.35)';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(0, 0, CONFIG.PLANET.TURRET_RADIUS, 0, Math.PI * 2);
     ctx.stroke();
 
-    // Label
-    ctx.font = 'bold 10px "Segoe UI", sans-serif';
-    ctx.textAlign = 'left';
-    ctx.fillStyle = '#9ec5d8';
-    ctx.fillText('STROKE RHYTHM (TAP W/↑ OR CLICK)', x, y - 9);
+    // Orbital defense turret
+    const tx = Math.cos(this.aimAngle) * CONFIG.PLANET.TURRET_RADIUS;
+    const ty = Math.sin(this.aimAngle) * CONFIG.PLANET.TURRET_RADIUS;
 
-    // Track
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
-    ctx.beginPath();
-    ctx.roundRect(x, y, barW, barH, 7);
-    ctx.fill();
+    if (isPlaying) {
+      // Subtle aiming line
+      ctx.strokeStyle = 'rgba(56, 189, 248, 0.24)';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([6, 8]);
+      ctx.beginPath();
+      ctx.moveTo(tx, ty);
+      ctx.lineTo(Math.cos(this.aimAngle) * 280, Math.sin(this.aimAngle) * 280);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
 
-    // Sweet-spot timing window
-    const sweetX = x + this.sweetSpotStart * barW;
-    const sweetW = (this.sweetSpotEnd - this.sweetSpotStart) * barW;
-    ctx.fillStyle = 'rgba(52, 211, 153, 0.62)';
+    ctx.save();
+    ctx.translate(tx, ty);
+    ctx.rotate(this.aimAngle);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.strokeStyle = '#0ea5e9';
+    ctx.lineWidth = 2;
     ctx.beginPath();
-    ctx.roundRect(sweetX, y, sweetW, barH, 5);
+    ctx.moveTo(14, 0);
+    ctx.lineTo(-8, -8);
+    ctx.lineTo(-4, 0);
+    ctx.lineTo(-8, 8);
+    ctx.closePath();
     ctx.fill();
-
-    // Sweeping beat marker
-    const markerX = x + this.beatPhase * barW;
-    const inSweet = this.beatPhase >= this.sweetSpotStart && this.beatPhase <= this.sweetSpotEnd;
-    ctx.fillStyle = inSweet ? '#fef08a' : '#f8fafc';
-    ctx.beginPath();
-    ctx.roundRect(markerX - 3, y - 3, 6, barH + 6, 3);
-    ctx.fill();
+    ctx.stroke();
+    ctx.restore();
 
     ctx.restore();
   }
 }
 
-class ObstacleManager {
+class ShiftingGeometryManager {
   constructor() {
-    this.obstacles = [];
-    this.gates = [];
-    this.pickups = [];
-    this.obstacleTimer = 0;
-    this.gateTimer = 0;
-    this.pickupTimer = 0;
+    this.active = false;
+    this.state = 'STABLE'; // STABLE | WARNING | SHIFTING
+    this.timer = 0;
+    this.barriers = [];
+    this.cfg = null;
+  }
+
+  reset(levelConfig) {
+    this.active = Boolean(levelConfig.hasShiftingGeometry);
+    this.cfg = levelConfig.geometry || null;
+    this.state = 'STABLE';
+    this.timer = this.cfg ? this.cfg.stableDuration : 0;
+    this.barriers = [];
+
+    if (this.active && this.cfg) {
+      // Two opposing orbital armored barriers with wide open corridors
+      this.barriers = [
+        { angle: 0, startAngle: 0, targetAngle: 0, radius: this.cfg.orbitRadius, span: this.cfg.arcSpan, thickness: this.cfg.thickness },
+        { angle: Math.PI, startAngle: Math.PI, targetAngle: Math.PI, radius: this.cfg.orbitRadius, span: this.cfg.arcSpan, thickness: this.cfg.thickness }
+      ];
+    }
+  }
+
+  update(dt, sound) {
+    if (!this.active || !this.cfg) return;
+
+    this.timer -= dt;
+    if (this.state === 'STABLE' && this.timer <= 0) {
+      this.state = 'WARNING';
+      this.timer = this.cfg.warningDuration;
+      for (const b of this.barriers) {
+        b.startAngle = b.angle;
+        b.targetAngle = b.angle + this.cfg.shiftDelta;
+      }
+      if (sound) sound.playWarning();
+    } else if (this.state === 'WARNING' && this.timer <= 0) {
+      this.state = 'SHIFTING';
+      this.timer = this.cfg.shiftDuration;
+      if (sound) sound.playGeometryShift();
+    } else if (this.state === 'SHIFTING') {
+      const progress = Math.min(1, 1 - this.timer / this.cfg.shiftDuration);
+      const eased = 0.5 - 0.5 * Math.cos(progress * Math.PI);
+      for (const b of this.barriers) {
+        b.angle = b.startAngle + (b.targetAngle - b.startAngle) * eased;
+      }
+      if (this.timer <= 0) {
+        this.state = 'STABLE';
+        this.timer = this.cfg.stableDuration;
+        for (const b of this.barriers) {
+          b.angle = b.targetAngle;
+        }
+      }
+    }
+  }
+
+  _normalizeAngleDiff(a, b) {
+    let d = (a - b) % (Math.PI * 2);
+    if (d > Math.PI) d -= Math.PI * 2;
+    if (d < -Math.PI) d += Math.PI * 2;
+    return d;
+  }
+
+  hitsBarrier(x, y, radius) {
+    if (!this.active) return null;
+    const dx = x - CONFIG.PLANET.X;
+    const dy = y - CONFIG.PLANET.Y;
+    const dist = Math.hypot(dx, dy);
+    const angle = Math.atan2(dy, dx);
+
+    for (const b of this.barriers) {
+      const halfThick = b.thickness * 0.5 + radius;
+      if (Math.abs(dist - b.radius) <= halfThick) {
+        const diff = Math.abs(this._normalizeAngleDiff(angle, b.angle));
+        if (diff <= b.span * 0.5 + radius / b.radius) {
+          return b;
+        }
+      }
+    }
+    return null;
+  }
+
+  render(ctx) {
+    if (!this.active) return;
+
+    const isWarn = this.state === 'WARNING';
+    const isShift = this.state === 'SHIFTING';
+
+    ctx.save();
+    ctx.translate(CONFIG.PLANET.X, CONFIG.PLANET.Y);
+
+    for (const b of this.barriers) {
+      const start = b.angle - b.span * 0.5;
+      const end = b.angle + b.span * 0.5;
+
+      // Warning preview ghost arc
+      if (isWarn) {
+        ctx.strokeStyle = 'rgba(251, 191, 36, 0.35)';
+        ctx.lineWidth = b.thickness;
+        ctx.setLineDash([6, 6]);
+        ctx.beginPath();
+        ctx.arc(0, 0, b.radius, b.targetAngle - b.span * 0.5, b.targetAngle + b.span * 0.5);
+        ctx.stroke();
+        ctx.setLineDash([]);
+      }
+
+      // Main armored barrier
+      ctx.strokeStyle = isWarn ? '#fbbf24' : isShift ? '#f97316' : '#64748b';
+      ctx.lineWidth = b.thickness;
+      ctx.lineCap = 'round';
+      ctx.beginPath();
+      ctx.arc(0, 0, b.radius, start, end);
+      ctx.stroke();
+
+      ctx.strokeStyle = isWarn ? '#fef08a' : '#cbd5e1';
+      ctx.lineWidth = 3;
+      ctx.beginPath();
+      ctx.arc(0, 0, b.radius, start, end);
+      ctx.stroke();
+    }
+
+    if (isWarn) {
+      ctx.font = 'bold 12px "Segoe UI", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#fde047';
+      ctx.fillText('ORBITAL SHIFT INCOMING', 0, -this.cfg.orbitRadius - 22);
+    }
+
+    ctx.restore();
+  }
+}
+
+class DefenseSystem {
+  constructor() {
+    this.projectiles = [];
   }
 
   reset() {
-    this.obstacles = [];
-    this.gates = [];
-    this.pickups = [];
-    this.obstacleTimer = 0.6;
-    this.gateTimer = 1.6;
-    this.pickupTimer = 3.0;
+    this.projectiles = [];
   }
 
-  seedPreview(riverBounds) {
-    this.reset();
-    const { left, width } = riverBounds;
-    this.obstacles.push(
-      { type: 'rock', x: left + width * 0.24, y: 170, radius: 24, damage: 22, spin: 0 },
-      { type: 'log', x: left + width * 0.74, y: 310, width: 96, height: 26, radius: 34, damage: 18, vx: 0 }
-    );
-    this.gates.push({ x: left + width * 0.5, y: 230, width: 120, cleared: false });
+  tryFire(planet, sound) {
+    if (planet.fireCooldown > 0) return false;
+    planet.fireCooldown = CONFIG.DEFENSE.FIRE_COOLDOWN;
+    const tx = planet.x + Math.cos(planet.aimAngle) * (CONFIG.PLANET.TURRET_RADIUS + 10);
+    const ty = planet.y + Math.sin(planet.aimAngle) * (CONFIG.PLANET.TURRET_RADIUS + 10);
+    this.projectiles.push({
+      x: tx,
+      y: ty,
+      vx: Math.cos(planet.aimAngle) * CONFIG.DEFENSE.PROJECTILE_SPEED,
+      vy: Math.sin(planet.aimAngle) * CONFIG.DEFENSE.PROJECTILE_SPEED,
+      radius: CONFIG.DEFENSE.PROJECTILE_RADIUS,
+      dead: false
+    });
+    if (sound) sound.playFire();
+    return true;
   }
 
-  _pickObstacleType(weights) {
-    const r = Math.random();
-    if (r < weights.rock) return 'rock';
-    if (r < weights.rock + weights.log) return 'log';
-    return 'whirlpool';
-  }
+  tryPulse(planet, threats, particles, state, sound) {
+    if (planet.pulseCooldown > 0) return 0;
+    planet.pulseCooldown = CONFIG.DEFENSE.PULSE_COOLDOWN;
+    particles.emitRing(planet.x, planet.y, CONFIG.DEFENSE.PULSE_RADIUS, '#38bdf8');
+    if (sound) sound.playPulse();
 
-  update(dt, levelConfig, riverBounds, scrollSpeed) {
-    this.obstacleTimer -= dt;
-    this.gateTimer -= dt;
-    this.pickupTimer -= dt;
-
-    if (this.obstacleTimer <= 0 && this.obstacles.length < levelConfig.maxObstacles) {
-      this.obstacleTimer = levelConfig.obstacleInterval * (0.75 + Math.random() * 0.5);
-      const type = this._pickObstacleType(levelConfig.weights);
-      const margin = 48;
-      const x = riverBounds.left + margin + Math.random() * (riverBounds.width - margin * 2);
-
-      if (type === 'rock') {
-        this.obstacles.push({ type, x, y: -60, radius: 24, damage: 22, spin: 0 });
-      } else if (type === 'log') {
-        this.obstacles.push({
-          type,
-          x,
-          y: -60,
-          width: 96,
-          height: 26,
-          radius: 34,
-          damage: 18,
-          vx: (Math.random() - 0.5) * 38
-        });
-      } else {
-        this.obstacles.push({ type, x, y: -70, radius: 38, damage: 12, spin: 0 });
-      }
-    }
-
-    if (this.gateTimer <= 0) {
-      this.gateTimer = levelConfig.gateInterval;
-      const gateWidth = 112;
-      const margin = gateWidth * 0.5 + 24;
-      const x = riverBounds.left + margin + Math.random() * Math.max(20, riverBounds.width - margin * 2);
-      this.gates.push({ x, y: -50, width: gateWidth, cleared: false });
-    }
-
-    if (this.pickupTimer <= 0) {
-      this.pickupTimer = levelConfig.pickupInterval;
-      const margin = 46;
-      const x = riverBounds.left + margin + Math.random() * (riverBounds.width - margin * 2);
-      this.pickups.push({ x, y: -40, radius: 18 });
-    }
-
-    // Move obstacles
-    for (let i = this.obstacles.length - 1; i >= 0; i -= 1) {
-      const o = this.obstacles[i];
-      o.y += scrollSpeed * dt;
-      if (o.vx) {
-        o.x += o.vx * dt;
-        if (o.x < riverBounds.left + 55 || o.x > riverBounds.right - 55) {
-          o.vx *= -1;
-        }
-      }
-      if (o.type === 'whirlpool') {
-        o.spin += dt * 4.5;
-      }
-      if (o.y > CONFIG.LOGICAL_HEIGHT + 90) {
-        this.obstacles.splice(i, 1);
-      }
-    }
-
-    // Move gates
-    for (let i = this.gates.length - 1; i >= 0; i -= 1) {
-      const g = this.gates[i];
-      g.y += scrollSpeed * dt;
-      if (g.y > CONFIG.LOGICAL_HEIGHT + 60) {
-        this.gates.splice(i, 1);
-      }
-    }
-
-    // Move pickups
-    for (let i = this.pickups.length - 1; i >= 0; i -= 1) {
-      const p = this.pickups[i];
-      p.y += scrollSpeed * dt;
-      if (p.y > CONFIG.LOGICAL_HEIGHT + 60) {
-        this.pickups.splice(i, 1);
-      }
-    }
-  }
-
-  checkCollisions(canoe, particles, state) {
-    const px = canoe.x;
-    const py = canoe.y;
-    const pRadius = 18;
-
-    // Obstacles
-    for (let i = this.obstacles.length - 1; i >= 0; i -= 1) {
-      const o = this.obstacles[i];
-      const dx = px - o.x;
-      const dy = py - o.y;
-      const dist = Math.hypot(dx, dy);
-
-      if (o.type === 'whirlpool' && dist < o.radius * 2.2) {
-        // Gentle pull toward center
-        canoe.x -= dx * 0.8 * 0.016;
-      }
-
-      if (dist < pRadius + o.radius * 0.72) {
-        if (canoe.takeDamage(o.damage)) {
-          state.combo = 0;
-          state.cameraShake = 0.25;
-          particles.emitSplash(px, py, 14, 'rgba(248, 113, 113, 0.9)');
-        }
-        if (o.type !== 'whirlpool') {
-          this.obstacles.splice(i, 1);
-        }
-      }
-    }
-
-    // Slalom gates
-    for (const g of this.gates) {
-      if (!g.cleared && Math.abs(py - g.y) < 18 && Math.abs(px - g.x) < g.width * 0.5) {
-        g.cleared = true;
+    let intercepted = 0;
+    for (const t of threats) {
+      if (t.destroyed || t.hasImpacted) continue;
+      if (Math.hypot(t.x - planet.x, t.y - planet.y) <= CONFIG.DEFENSE.PULSE_RADIUS + t.radius) {
+        t.destroyed = true;
+        intercepted += 1;
+        state.interceptions += 1;
         state.combo += 1;
-        state.gatesCleared += 1;
-        state.score += CONFIG.SCORING.GATE_BONUS * Math.min(4, state.combo);
-        particles.emitSplash(px, py, 10, 'rgba(251, 191, 36, 0.9)');
+        state.score += t.score * Math.min(4, state.combo);
+        particles.emitBurst(t.x, t.y, '#38bdf8', 12, 170);
+        particles.emitText(t.x, t.y - 10, `+${t.score * Math.min(4, state.combo)}`, '#7dd3fc');
       }
     }
+    return intercepted;
+  }
 
-    // Pickups
-    for (let i = this.pickups.length - 1; i >= 0; i -= 1) {
-      const p = this.pickups[i];
-      if (Math.hypot(px - p.x, py - p.y) < pRadius + p.radius) {
-        canoe.stamina = Math.min(CONFIG.PLAYER.MAX_STAMINA, canoe.stamina + 35);
-        canoe.health = Math.min(CONFIG.PLAYER.MAX_HEALTH, canoe.health + 12);
-        state.score += CONFIG.SCORING.PICKUP_BONUS;
-        particles.emitSplash(p.x, p.y, 10, 'rgba(52, 211, 153, 0.9)');
-        this.pickups.splice(i, 1);
+  update(dt, geometry, particles) {
+    for (let i = this.projectiles.length - 1; i >= 0; i -= 1) {
+      const p = this.projectiles[i];
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+
+      if (geometry && geometry.hitsBarrier(p.x, p.y, p.radius)) {
+        p.dead = true;
+        particles.emitBurst(p.x, p.y, '#fbbf24', 5, 90);
+      }
+
+      if (
+        p.dead ||
+        p.x < -30 ||
+        p.x > CONFIG.LOGICAL_WIDTH + 30 ||
+        p.y < -30 ||
+        p.y > CONFIG.LOGICAL_HEIGHT + 30
+      ) {
+        this.projectiles.splice(i, 1);
+      }
+    }
+  }
+
+  render(ctx) {
+    for (const p of this.projectiles) {
+      ctx.save();
+      ctx.fillStyle = '#38bdf8';
+      ctx.shadowColor = '#38bdf8';
+      ctx.shadowBlur = 10;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.radius * 0.45, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+}
+
+class ThreatManager {
+  constructor() {
+    this.threats = [];
+    this.spawnTimer = 0;
+  }
+
+  reset() {
+    this.threats = [];
+    this.spawnTimer = 0.8;
+  }
+
+  _pickType(weights) {
+    const r = Math.random();
+    if (r < weights.asteroid) return 'asteroid';
+    if (r < weights.asteroid + weights.comet) return 'comet';
+    return 'seeker';
+  }
+
+  spawnThreat(levelConfig) {
+    const type = this._pickType(levelConfig.weights);
+    const spec = CONFIG.THREATS[type];
+    const edge = Math.floor(Math.random() * 4);
+    let x = 0;
+    let y = 0;
+    if (edge === 0) { x = Math.random() * CONFIG.LOGICAL_WIDTH; y = -30; }
+    else if (edge === 1) { x = CONFIG.LOGICAL_WIDTH + 30; y = Math.random() * CONFIG.LOGICAL_HEIGHT; }
+    else if (edge === 2) { x = Math.random() * CONFIG.LOGICAL_WIDTH; y = CONFIG.LOGICAL_HEIGHT + 30; }
+    else { x = -30; y = Math.random() * CONFIG.LOGICAL_HEIGHT; }
+
+    const dx = CONFIG.PLANET.X - x;
+    const dy = CONFIG.PLANET.Y - y;
+    const len = Math.hypot(dx, dy) || 1;
+    const speed = levelConfig.baseThreatSpeed * spec.speedScale * (0.9 + Math.random() * 0.22);
+
+    this.threats.push({
+      type,
+      x,
+      y,
+      vx: (dx / len) * speed,
+      vy: (dy / len) * speed,
+      speed,
+      radius: spec.radius,
+      damage: spec.damage,
+      score: spec.score,
+      rotation: Math.random() * Math.PI * 2,
+      spin: (Math.random() - 0.5) * 2.4,
+      hasImpacted: false,
+      destroyed: false
+    });
+  }
+
+  update(dt, levelConfig, planet, geometry, particles, state, sound) {
+    this.spawnTimer -= dt;
+    if (this.spawnTimer <= 0 && this.threats.length < levelConfig.maxThreats) {
+      this.spawnTimer = levelConfig.spawnInterval * (0.8 + Math.random() * 0.4);
+      this.spawnThreat(levelConfig);
+    }
+
+    for (let i = this.threats.length - 1; i >= 0; i -= 1) {
+      const t = this.threats[i];
+      if (t.destroyed || t.hasImpacted) {
+        this.threats.splice(i, 1);
+        continue;
+      }
+
+      if (t.type === 'seeker') {
+        // Gentle homing curve toward planet
+        const dx = planet.x - t.x;
+        const dy = planet.y - t.y;
+        const len = Math.hypot(dx, dy) || 1;
+        t.vx += ((dx / len) * t.speed - t.vx) * Math.min(1, dt * 1.4);
+        t.vy += ((dy / len) * t.speed - t.vy) * Math.min(1, dt * 1.4);
+      }
+
+      t.x += t.vx * dt;
+      t.y += t.vy * dt;
+      t.rotation += t.spin * dt;
+
+      // Deflect off shifting geometry barriers cleanly
+      if (geometry && geometry.hitsBarrier(t.x, t.y, t.radius)) {
+        const bx = t.x - planet.x;
+        const by = t.y - planet.y;
+        const blen = Math.hypot(bx, by) || 1;
+        const nx = bx / blen;
+        const ny = by / blen;
+        const dot = t.vx * nx + t.vy * ny;
+        if (dot < 0) {
+          t.vx -= 1.6 * dot * nx;
+          t.vy -= 1.6 * dot * ny;
+          t.x += nx * 4;
+          t.y += ny * 4;
+          particles.emitBurst(t.x, t.y, '#cbd5e1', 5, 95);
+        }
+      }
+
+      // Planet impact check (strictly once per threat via hasImpacted flag)
+      const distToPlanet = Math.hypot(t.x - planet.x, t.y - planet.y);
+      if (!t.hasImpacted && distToPlanet <= planet.radius + t.radius * 0.82) {
+        t.hasImpacted = true;
+        planet.takeDamage(t.damage);
+        state.combo = 0;
+        state.cameraShake = 0.3;
+        particles.emitBurst(t.x, t.y, '#f87171', 16, 190);
+        particles.emitRing(planet.x, planet.y, planet.radius + 44, '#f87171');
+        particles.emitText(t.x, t.y - 14, `-${t.damage} HP`, '#fca5a5');
+        if (sound) sound.playImpact();
+        this.threats.splice(i, 1);
+      }
+    }
+  }
+
+  checkProjectileInterceptions(projectiles, particles, state, sound) {
+    for (const p of projectiles) {
+      if (p.dead) continue;
+      for (const t of this.threats) {
+        if (t.destroyed || t.hasImpacted) continue;
+        if (Math.hypot(p.x - t.x, p.y - t.y) <= p.radius + t.radius) {
+          p.dead = true;
+          t.destroyed = true;
+          state.interceptions += 1;
+          state.combo += 1;
+          const pts = t.score * Math.min(4, state.combo);
+          state.score += pts;
+          particles.emitBurst(t.x, t.y, '#fde047', 12, 165);
+          particles.emitText(t.x, t.y - 12, `+${pts}`, '#fde047');
+          if (sound) sound.playIntercept();
+          break;
+        }
       }
     }
   }
 
   render(ctx, assets) {
-    // Slalom Gates & Buoys
-    for (const g of this.gates) {
-      const half = g.width * 0.5;
+    for (const t of this.threats) {
+      const img = assets.get(t.type);
       ctx.save();
-      ctx.strokeStyle = g.cleared ? 'rgba(52, 211, 153, 0.8)' : 'rgba(251, 191, 36, 0.75)';
-      ctx.lineWidth = 2.5;
-      ctx.setLineDash([7, 7]);
-      ctx.beginPath();
-      ctx.moveTo(g.x - half, g.y);
-      ctx.lineTo(g.x + half, g.y);
-      ctx.stroke();
-      ctx.setLineDash([]);
-
-      for (const side of [-1, 1]) {
-        const bx = g.x + side * half;
-        // Water ripple ring around buoy
-        ctx.strokeStyle = 'rgba(224, 242, 254, 0.45)';
-        ctx.lineWidth = 1.5;
+      ctx.translate(t.x, t.y);
+      ctx.rotate(t.rotation);
+      if (img) {
+        const size = t.radius * 2.3;
+        ctx.drawImage(img, -size * 0.5, -size * 0.5, size, size);
+      } else {
+        ctx.fillStyle = '#94a3b8';
         ctx.beginPath();
-        ctx.arc(bx, g.y + 2, 13, 0, Math.PI * 2);
-        ctx.stroke();
-
-        // Buoy float base
-        ctx.fillStyle = g.cleared ? '#10b981' : '#f59e0b';
-        ctx.beginPath();
-        ctx.arc(bx, g.y, 9, 0, Math.PI * 2);
-        ctx.fill();
-        ctx.strokeStyle = '#ffffff';
-        ctx.lineWidth = 2;
-        ctx.stroke();
-
-        // Buoy pole & pennant flag
-        ctx.strokeStyle = '#f8fafc';
-        ctx.lineWidth = 2;
-        ctx.beginPath();
-        ctx.moveTo(bx, g.y);
-        ctx.lineTo(bx, g.y - 16);
-        ctx.stroke();
-
-        ctx.fillStyle = g.cleared ? '#34d399' : '#ef4444';
-        ctx.beginPath();
-        ctx.moveTo(bx, g.y - 16);
-        ctx.lineTo(bx + 10, g.y - 12);
-        ctx.lineTo(bx, g.y - 8);
-        ctx.closePath();
+        ctx.arc(0, 0, t.radius, 0, Math.PI * 2);
         ctx.fill();
       }
       ctx.restore();
-    }
-
-    // Pickups
-    const pickupImg = assets.get('pickup');
-    for (const p of this.pickups) {
-      if (pickupImg) {
-        ctx.drawImage(pickupImg, p.x - 18, p.y - 18, 36, 36);
-      } else {
-        ctx.fillStyle = '#10b981';
-        ctx.beginPath();
-        ctx.arc(p.x, p.y, 16, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-
-    // Obstacles
-    const rockImg = assets.get('rock');
-    const logImg = assets.get('log');
-
-    for (const o of this.obstacles) {
-      if (o.type === 'rock') {
-        // Upstream whitewater foam wake
-        ctx.strokeStyle = 'rgba(224, 242, 254, 0.52)';
-        ctx.lineWidth = 2.5;
-        ctx.beginPath();
-        ctx.arc(o.x, o.y - 4, o.radius + 3, Math.PI * 1.15, Math.PI * 1.85);
-        ctx.stroke();
-
-        if (rockImg) {
-          ctx.drawImage(rockImg, o.x - 26, o.y - 26, 52, 52);
-        } else {
-          ctx.fillStyle = '#64748b';
-          ctx.beginPath();
-          ctx.arc(o.x, o.y, o.radius, 0, Math.PI * 2);
-          ctx.fill();
-        }
-      } else if (o.type === 'log') {
-        // Soft water shadow/ripple under log
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
-        ctx.beginPath();
-        ctx.ellipse(o.x, o.y + 7, o.width * 0.48, 8, 0, 0, Math.PI * 2);
-        ctx.fill();
-
-        if (logImg) {
-          ctx.drawImage(logImg, o.x - o.width * 0.5, o.y - o.height * 0.5, o.width, o.height);
-        } else {
-          ctx.fillStyle = '#7c4a2d';
-          ctx.fillRect(o.x - o.width * 0.5, o.y - o.height * 0.5, o.width, o.height);
-        }
-      } else if (o.type === 'whirlpool') {
-        ctx.save();
-        ctx.translate(o.x, o.y);
-        ctx.rotate(o.spin);
-        ctx.strokeStyle = 'rgba(186, 230, 253, 0.72)';
-        ctx.lineWidth = 3;
-        for (let ring = 1; ring <= 3; ring += 1) {
-          ctx.beginPath();
-          ctx.arc(0, 0, ring * 11, 0, Math.PI * 1.45);
-          ctx.stroke();
-        }
-        ctx.restore();
-      }
     }
   }
 }
@@ -1511,29 +1115,41 @@ class Game {
     this.controlsBarEl = document.getElementById('controls-bar');
     this.hudLevelEl = document.getElementById('hud-level');
     this.hudScoreEl = document.getElementById('hud-score');
+    this.hudTimerLabelEl = document.getElementById('hud-timer-label');
     this.hudTimeEl = document.getElementById('hud-time');
+    this.hudObjectiveEl = document.getElementById('hud-objective');
     this.hudHealthBar = document.getElementById('hud-health-bar');
-    this.hudStaminaBar = document.getElementById('hud-stamina-bar');
-    this.hudProgressBar = document.getElementById('hud-progress-bar');
+    this.hudPulseBar = document.getElementById('hud-pulse-bar');
+    this.hudThreatsEl = document.getElementById('hud-threats');
+
+    this.btnMute = document.getElementById('btn-mute');
+    this.volumeSlider = document.getElementById('volume-slider');
+    this.btnPause = document.getElementById('btn-pause');
 
     this.overlayEl = document.getElementById('overlay');
+    this.overlayBadgeEl = document.getElementById('overlay-badge');
     this.overlayTitleEl = document.getElementById('overlay-title');
     this.overlaySubtitleEl = document.getElementById('overlay-subtitle');
     this.overlayStatsEl = document.getElementById('overlay-stats');
+    this.instructionsPanelEl = document.getElementById('instructions-panel');
+    this.controlsGuideEl = document.getElementById('controls-guide');
     this.overlayActionsEl = document.getElementById('overlay-actions');
 
     this.assets = new AssetLoader();
+    this.sound = new SoundEngine();
     this.input = new InputHandler(this.canvas, (isHidden) => {
       if (isHidden && this.state.screen === GAME_STATES.PLAYING) {
-        this.togglePause();
+        this.setState(GAME_STATES.PAUSED);
       }
     });
-    this.river = new RiverScene();
-    this.canoe = new Canoe();
-    this.obstacles = new ObstacleManager();
+    this.bg = new SpaceBackground();
+    this.planet = new Planet();
+    this.geometry = new ShiftingGeometryManager();
+    this.defense = new DefenseSystem();
+    this.threats = new ThreatManager();
     this.particles = new ParticleSystem();
 
-    this.state = createInitialGameState(1);
+    this.state = createInitialState(1);
     this.lastTimestamp = 0;
     this.rafId = null;
 
@@ -1544,297 +1160,318 @@ class Game {
   async init() {
     this._handleResize();
     window.addEventListener('resize', this._handleResize);
+    this._bindAudioAndHudButtons();
+    this.setState(GAME_STATES.LOADING);
 
-    await this.assets.loadAll((progress) => {
-      this.state.loadProgress = progress;
+    await this.assets.loadAll((p) => {
+      this.state.loadProgress = p;
     });
     this.state.assetsLoaded = true;
+    this.setState(GAME_STATES.MENU);
 
-    this._bindMenuButtons();
-    this.obstacles.seedPreview(this.river.getRiverBounds(LEVEL_CONFIGS[1]));
-    this._renderOverlay();
-    this.lastTimestamp = performance.now();
-    this.rafId = requestAnimationFrame(this._loop);
+    if (this.rafId === null) {
+      this.lastTimestamp = performance.now();
+      this.rafId = requestAnimationFrame(this._loop);
+    }
+  }
+
+  _bindAudioAndHudButtons() {
+    if (this.btnMute) {
+      this.btnMute.addEventListener('click', () => this.toggleMute());
+    }
+    if (this.volumeSlider) {
+      this.volumeSlider.addEventListener('input', (e) => {
+        this.sound.setVolume(e.target.value);
+      });
+    }
+    if (this.btnPause) {
+      this.btnPause.addEventListener('click', () => {
+        if (this.state.screen === GAME_STATES.PLAYING || this.state.screen === GAME_STATES.PAUSED) {
+          this.setState(this.state.screen === GAME_STATES.PLAYING ? GAME_STATES.PAUSED : GAME_STATES.PLAYING);
+        }
+      });
+    }
+  }
+
+  toggleMute() {
+    this.sound.setMuted(!this.sound.muted);
+    if (this.btnMute) {
+      this.btnMute.textContent = this.sound.muted ? '🔇' : '🔊';
+    }
   }
 
   _handleResize() {
     const rect = this.wrapper.getBoundingClientRect();
     const dpr = Math.min(window.devicePixelRatio || 1, 2);
-    const targetAspect = CONFIG.LOGICAL_WIDTH / CONFIG.LOGICAL_HEIGHT;
-
-    let drawWidth = rect.width;
-    let drawHeight = drawWidth / targetAspect;
-    if (drawHeight > rect.height) {
-      drawHeight = rect.height;
-      drawWidth = drawHeight * targetAspect;
+    const aspect = CONFIG.LOGICAL_WIDTH / CONFIG.LOGICAL_HEIGHT;
+    let w = rect.width;
+    let h = w / aspect;
+    if (h > rect.height) {
+      h = rect.height;
+      w = h * aspect;
     }
-
-    this.canvas.style.width = `${Math.floor(drawWidth)}px`;
-    this.canvas.style.height = `${Math.floor(drawHeight)}px`;
+    this.canvas.style.width = `${Math.floor(w)}px`;
+    this.canvas.style.height = `${Math.floor(h)}px`;
     this.canvas.width = Math.floor(CONFIG.LOGICAL_WIDTH * dpr);
     this.canvas.height = Math.floor(CONFIG.LOGICAL_HEIGHT * dpr);
-
     this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
   }
 
-  _bindMenuButtons() {
-    const btnL1 = document.getElementById('btn-start-l1');
-    const btnL2 = document.getElementById('btn-start-l2');
-    if (btnL1) btnL1.addEventListener('click', () => this.startLevel(1));
-    if (btnL2) btnL2.addEventListener('click', () => this.startLevel(2));
-  }
-
   startLevel(levelId, preserveScore = false) {
-    const previousScore = preserveScore ? this.state.score : 0;
-    this.state = createInitialGameState(levelId);
+    const prevScore = preserveScore ? this.state.score : 0;
+    this.state = createInitialState(levelId);
     this.state.assetsLoaded = true;
     this.state.loadProgress = 1;
-    this.state.score = previousScore;
-    this.state.screen = GAME_STATES.PLAYING;
+    this.state.score = prevScore;
 
-    this.canoe.reset();
-    this.obstacles.reset();
+    this.planet.reset();
+    this.geometry.reset(LEVEL_CONFIGS[levelId]);
+    this.defense.reset();
+    this.threats.reset();
     this.particles.clear();
+    this.input.resetAllInputs();
+    this.sound.startAmbience();
 
-    this.hudEl.classList.remove('hidden');
-    if (this.controlsBarEl) this.controlsBarEl.classList.remove('hidden');
-    this.overlayEl.classList.add('hidden');
+    this.setState(GAME_STATES.PLAYING);
     if (typeof this.canvas.focus === 'function') {
       this.canvas.focus({ preventScroll: true });
     }
-    this._updateHud();
   }
 
-  togglePause() {
-    if (this.state.screen === GAME_STATES.PLAYING) {
-      this.state.screen = GAME_STATES.PAUSED;
-      if (this.controlsBarEl) this.controlsBarEl.classList.add('hidden');
-      this._renderOverlay();
-    } else if (this.state.screen === GAME_STATES.PAUSED) {
-      this.state.screen = GAME_STATES.PLAYING;
-      this.overlayEl.classList.add('hidden');
-      if (this.controlsBarEl) this.controlsBarEl.classList.remove('hidden');
-      if (typeof this.canvas.focus === 'function') {
-        this.canvas.focus({ preventScroll: true });
-      }
+  setState(nextState) {
+    this.state.screen = nextState;
+    const isPlaying = nextState === GAME_STATES.PLAYING;
+
+    this.hudEl.classList.toggle('hidden', !isPlaying && nextState !== GAME_STATES.PAUSED);
+    this.controlsBarEl.classList.toggle('hidden', !isPlaying);
+    this.overlayEl.classList.toggle('hidden', isPlaying);
+
+    if (isPlaying) {
+      this._updateHud();
+      return;
     }
+    this._renderOverlay();
   }
 
-  _finishLevel() {
-    const levelCfg = LEVEL_CONFIGS[this.state.currentLevel];
-    const timeBonus = Math.floor(this.state.timeRemaining * 10);
-    this.state.score += CONFIG.SCORING.LEVEL_CLEAR_BONUS + timeBonus;
-    if (this.controlsBarEl) this.controlsBarEl.classList.add('hidden');
-
-    if (this.state.currentLevel < 2) {
-      this.state.screen = GAME_STATES.LEVEL_COMPLETE;
-    } else {
-      this.state.screen = GAME_STATES.VICTORY;
-    }
-    this._renderOverlay(levelCfg);
-  }
-
-  _triggerGameOver(reason) {
-    this.state.screen = GAME_STATES.GAME_OVER;
-    if (this.controlsBarEl) this.controlsBarEl.classList.add('hidden');
-    this._renderOverlay(null, reason);
-  }
-
-  _renderOverlay(levelCfg = null, reason = '') {
-    this.overlayEl.classList.remove('hidden');
-    this.overlayStatsEl.innerHTML = '';
+  _renderOverlay() {
     this.overlayStatsEl.classList.add('hidden');
+    this.instructionsPanelEl.classList.add('hidden');
+    this.controlsGuideEl.classList.remove('hidden');
     this.overlayActionsEl.innerHTML = '';
 
-    const { screen, currentLevel, score, gatesCleared, distance } = this.state;
+    const { screen, currentLevel, score, interceptions, elapsedTime, failureReason } = this.state;
+    const cfg = LEVEL_CONFIGS[currentLevel];
+
+    if (screen === GAME_STATES.LOADING) {
+      this.overlayBadgeEl.textContent = 'SYSTEM BOOT';
+      this.overlayTitleEl.textContent = 'Initializing Defense Grid...';
+      this.overlaySubtitleEl.textContent = 'Loading orbital sprites and telemetry.';
+      return;
+    }
 
     if (screen === GAME_STATES.MENU) {
-      this.overlayTitleEl.textContent = 'Canoe Challenge G0263';
-      this.overlaySubtitleEl.textContent =
-        'Navigate the rapids, thread slalom gates for bonus combos, and dodge rocks, logs, and whirlpools.';
-      this._addOverlayButton('Play Level 1: Pinewood Rapids', 'btn-primary', () => this.startLevel(1));
-      this._addOverlayButton('Play Level 2: Thunder Gorge', 'btn-secondary', () => this.startLevel(2));
+      this.overlayBadgeEl.textContent = 'ORBITAL DEFENSE COMMAND';
+      this.overlayTitleEl.textContent = 'Planet Defender';
+      this.overlaySubtitleEl.textContent = 'Protect the planet from incoming cosmic threats across two distinct orbital sectors.';
+      this._addButton('Play Level 1: Orbital Watch (Tutorial)', 'btn-primary', () => this.startLevel(1));
+      this._addButton('Play Level 2: Shifting Bastion', 'btn-secondary', () => this.startLevel(2));
+      this._addButton('Instructions & Briefing', 'btn-secondary', () => this.setState(GAME_STATES.INSTRUCTIONS));
+      return;
+    }
+
+    if (screen === GAME_STATES.INSTRUCTIONS) {
+      this.overlayBadgeEl.textContent = 'TACTICAL BRIEFING';
+      this.overlayTitleEl.textContent = 'How to Defend';
+      this.overlaySubtitleEl.textContent = 'Master aiming, interception, and shifting orbital geometry.';
+      this.instructionsPanelEl.classList.remove('hidden');
+      this.controlsGuideEl.classList.add('hidden');
+      this._addButton('Start Level 1 (Tutorial)', 'btn-primary', () => this.startLevel(1));
+      this._addButton('Back to Main Menu', 'btn-secondary', () => this.setState(GAME_STATES.MENU));
       return;
     }
 
     if (screen === GAME_STATES.PAUSED) {
+      this.overlayBadgeEl.textContent = 'SIMULATION PAUSED';
       this.overlayTitleEl.textContent = 'Paused';
-      this.overlaySubtitleEl.textContent = `Level ${currentLevel}: ${LEVEL_CONFIGS[currentLevel].name}`;
-      this._addOverlayButton('Resume', 'btn-primary', () => this.togglePause());
-      this._addOverlayButton('Restart Level', 'btn-secondary', () => this.startLevel(currentLevel));
-      this._addOverlayButton('Main Menu', 'btn-secondary', () => this._returnToMenu());
+      this.overlaySubtitleEl.textContent = `Level ${currentLevel}: ${cfg.name}`;
+      this._addButton('Resume', 'btn-primary', () => this.setState(GAME_STATES.PLAYING));
+      this._addButton('Instant Restart', 'btn-secondary', () => this.startLevel(currentLevel));
+      this._addButton('Main Menu', 'btn-secondary', () => this.setState(GAME_STATES.MENU));
       return;
     }
 
-    this._showStats(score, `${Math.floor(distance)}m`, gatesCleared);
+    this._showStats(Math.floor(score), interceptions, `${Math.floor(elapsedTime)}s`);
 
     if (screen === GAME_STATES.LEVEL_COMPLETE) {
-      this.overlayTitleEl.textContent = `${levelCfg.name} Complete!`;
-      this.overlaySubtitleEl.textContent = 'Ready for the narrower, faster currents of Thunder Gorge?';
-      this._addOverlayButton('Continue to Level 2: Thunder Gorge', 'btn-primary', () => this.startLevel(2, true));
-      this._addOverlayButton('Replay Level 1', 'btn-secondary', () => this.startLevel(1));
+      this.overlayBadgeEl.textContent = 'SECTOR SECURED';
+      this.overlayTitleEl.textContent = `${cfg.name} Cleared!`;
+      this.overlaySubtitleEl.textContent = 'Prepare for Level 2: shifting orbital barriers and a 60s countdown.';
+      this._addButton('Continue to Level 2: Shifting Bastion', 'btn-primary', () => this.startLevel(2, true));
+      this._addButton('Replay Level 1', 'btn-secondary', () => this.startLevel(1));
     } else if (screen === GAME_STATES.VICTORY) {
-      this.overlayTitleEl.textContent = 'River Champion!';
-      this.overlaySubtitleEl.textContent = 'You conquered both Pinewood Rapids and Thunder Gorge!';
-      this._addOverlayButton('Play Again (Level 1)', 'btn-primary', () => this.startLevel(1));
-      this._addOverlayButton('Main Menu', 'btn-secondary', () => this._returnToMenu());
-    } else if (screen === GAME_STATES.GAME_OVER) {
-      this.overlayTitleEl.textContent = 'Capsized!';
-      this.overlaySubtitleEl.textContent = reason || 'The rapids got the best of your canoe.';
-      this._addOverlayButton(`Retry Level ${currentLevel}`, 'btn-primary', () => this.startLevel(currentLevel));
-      this._addOverlayButton('Main Menu', 'btn-secondary', () => this._returnToMenu());
+      this.overlayBadgeEl.textContent = 'MISSION ACCOMPLISHED';
+      this.overlayTitleEl.textContent = 'Planet Saved!';
+      this.overlaySubtitleEl.textContent = 'You mastered shifting orbital geometry and protected the planet.';
+      this._addButton('Play Again (Level 1)', 'btn-primary', () => this.startLevel(1));
+      this._addButton('Main Menu', 'btn-secondary', () => this.setState(GAME_STATES.MENU));
+    } else if (screen === GAME_STATES.FAILURE) {
+      this.overlayBadgeEl.textContent = 'CRITICAL INTEGRITY LOSS';
+      this.overlayTitleEl.textContent = 'Planet Breached';
+      this.overlaySubtitleEl.textContent = failureReason || 'Incoming threats overwhelmed orbital defenses.';
+      this._addButton(`Instant Restart (Level ${currentLevel})`, 'btn-primary', () => this.startLevel(currentLevel));
+      this._addButton('Main Menu', 'btn-secondary', () => this.setState(GAME_STATES.MENU));
     }
   }
 
-  _returnToMenu() {
-    this.state = createInitialGameState(1);
-    this.state.assetsLoaded = true;
-    this.canoe.reset();
-    this.obstacles.seedPreview(this.river.getRiverBounds(LEVEL_CONFIGS[1]));
-    this.particles.clear();
-    this.hudEl.classList.add('hidden');
-    if (this.controlsBarEl) this.controlsBarEl.classList.add('hidden');
-    this._renderOverlay();
-  }
-
-  _showStats(score, distText, gates) {
+  _showStats(score, interceptions, timeText) {
     this.overlayStatsEl.classList.remove('hidden');
     this.overlayStatsEl.innerHTML = `
       <div class="stat-box"><span class="stat-k">SCORE</span><span class="stat-v">${score}</span></div>
-      <div class="stat-box"><span class="stat-k">DISTANCE</span><span class="stat-v">${distText}</span></div>
-      <div class="stat-box"><span class="stat-k">GATES</span><span class="stat-v">${gates}</span></div>
+      <div class="stat-box"><span class="stat-k">INTERCEPTED</span><span class="stat-v">${interceptions}</span></div>
+      <div class="stat-box"><span class="stat-k">TIME</span><span class="stat-v">${timeText}</span></div>
     `;
   }
 
-  _addOverlayButton(label, variantClass, onClick) {
+  _addButton(label, cls, onClick) {
     const btn = document.createElement('button');
     btn.type = 'button';
-    btn.className = `btn ${variantClass}`;
+    btn.className = `btn ${cls}`;
     btn.textContent = label;
     btn.addEventListener('click', onClick);
     this.overlayActionsEl.appendChild(btn);
   }
 
   _updateHud() {
-    const levelCfg = LEVEL_CONFIGS[this.state.currentLevel];
-    this.hudLevelEl.textContent = `${levelCfg.id} - ${levelCfg.name}`;
+    const cfg = LEVEL_CONFIGS[this.state.currentLevel];
+    this.hudLevelEl.textContent = `L${cfg.id} - ${cfg.name}`;
     this.hudScoreEl.textContent = `${Math.floor(this.state.score)}`;
-    this.hudTimeEl.textContent = `${Math.ceil(this.state.timeRemaining)}s`;
 
-    this.hudHealthBar.style.width = `${(this.canoe.health / CONFIG.PLAYER.MAX_HEALTH) * 100}%`;
-    this.hudStaminaBar.style.width = `${(this.canoe.stamina / CONFIG.PLAYER.MAX_STAMINA) * 100}%`;
-    const progressPct = Math.min(100, (this.state.distance / levelCfg.targetDistance) * 100);
-    this.hudProgressBar.style.width = `${progressPct}%`;
+    if (cfg.timeLimit > 0) {
+      this.hudTimerLabelEl.textContent = 'COUNTDOWN';
+      this.hudTimeEl.textContent = `${Math.ceil(this.state.timeRemaining)}s`;
+    } else {
+      this.hudTimerLabelEl.textContent = 'ELAPSED';
+      this.hudTimeEl.textContent = `${Math.floor(this.state.elapsedTime)}s`;
+    }
+
+    this.hudObjectiveEl.textContent = cfg.objectiveType === 'INTERCEPT'
+      ? `${this.state.interceptions} / ${cfg.targetInterceptions}`
+      : `Survive ${Math.ceil(this.state.timeRemaining)}s`;
+
+    this.hudHealthBar.style.width = `${(this.planet.health / CONFIG.PLANET.MAX_HEALTH) * 100}%`;
+    const pulseReadyPct = 100 - (this.planet.pulseCooldown / CONFIG.DEFENSE.PULSE_COOLDOWN) * 100;
+    this.hudPulseBar.style.width = `${Math.max(0, Math.min(100, pulseReadyPct))}%`;
+    this.hudThreatsEl.textContent = `${this.threats.threats.length}`;
   }
 
   _update(dt) {
+    if (this.input.consumeJustPressed('KeyM')) {
+      this.toggleMute();
+    }
     if (this.input.consumeJustPressed('KeyP') || this.input.consumeJustPressed('Escape')) {
-      if (this.state.screen === GAME_STATES.PLAYING || this.state.screen === GAME_STATES.PAUSED) {
-        this.togglePause();
+      if (this.state.screen === GAME_STATES.PLAYING) {
+        this.setState(GAME_STATES.PAUSED);
+      } else if (this.state.screen === GAME_STATES.PAUSED) {
+        this.setState(GAME_STATES.PLAYING);
       }
     }
-
     if (this.input.consumeJustPressed('KeyR') && this.state.screen === GAME_STATES.PLAYING) {
       this.startLevel(this.state.currentLevel);
     }
 
-    const levelCfg = LEVEL_CONFIGS[this.state.currentLevel];
-
-    if (this.state.screen === GAME_STATES.MENU) {
-      this.input.clearFrameJustPressed();
-      this.river.update(dt, levelCfg.currentSpeed * 0.7);
-      this.canoe.updateIdle(dt);
-      return;
-    }
+    this.bg.update(dt);
+    this.planet.update(dt, this.input, this.state.screen === GAME_STATES.PLAYING);
 
     if (this.state.screen !== GAME_STATES.PLAYING) {
       this.input.clearFrameJustPressed();
       return;
     }
 
+    const cfg = LEVEL_CONFIGS[this.state.currentLevel];
+
     if (this.state.cameraShake > 0) {
       this.state.cameraShake = Math.max(0, this.state.cameraShake - dt);
     }
 
-    const riverBounds = this.river.getRiverBounds(levelCfg);
-    const channelBounds = this.river.getChannelBoundsAt(this.canoe.y, levelCfg);
-    const currentForce = this.river.getCurrentForceAt(this.canoe.x, this.canoe.y, levelCfg);
-    this.canoe.update(dt, this.input, channelBounds, levelCfg, this.particles, currentForce, this.state);
+    // Defense actions
+    if (this.input.wantsFire() || this.input.consumePointerFire()) {
+      this.defense.tryFire(this.planet, this.sound);
+    }
+    if (this.input.wantsPulse()) {
+      this.defense.tryPulse(this.planet, this.threats.threats, this.particles, this.state, this.sound);
+    }
     this.input.clearFrameJustPressed();
 
-    const scrollSpeed = this.canoe.forwardSpeed;
-    this.river.update(dt, scrollSpeed);
-    this.obstacles.update(dt, levelCfg, riverBounds, scrollSpeed);
-    this.obstacles.checkCollisions(this.canoe, this.particles, this.state);
-    this.particles.update(dt, scrollSpeed);
+    // Update systems
+    this.geometry.update(dt, this.sound);
+    this.defense.update(dt, this.geometry, this.particles);
+    this.threats.update(dt, cfg, this.planet, this.geometry, this.particles, this.state, this.sound);
+    this.threats.checkProjectileInterceptions(this.defense.projectiles, this.particles, this.state, this.sound);
+    this.particles.update(dt);
 
-    const stepDistance = scrollSpeed * dt * 0.35;
-    this.state.distance += stepDistance;
-    this.state.score += stepDistance * CONFIG.SCORING.DISTANCE_RATE;
+    // Timers & protection score
     this.state.elapsedTime += dt;
-    this.state.timeRemaining = Math.max(0, this.state.timeRemaining - dt);
+    this.state.protectionTick += dt;
+    if (this.state.protectionTick >= 1.0) {
+      this.state.protectionTick -= 1.0;
+      this.state.score += CONFIG.SCORING.PROTECTION_PER_SEC;
+    }
+
+    if (this.planet.isCritical()) {
+      this.state.lowHealthWarnTimer -= dt;
+      if (this.state.lowHealthWarnTimer <= 0) {
+        this.state.lowHealthWarnTimer = 1.8;
+        this.sound.playLowHealth();
+      }
+    }
+
+    if (cfg.timeLimit > 0) {
+      this.state.timeRemaining = Math.max(0, this.state.timeRemaining - dt);
+      const ceilSec = Math.ceil(this.state.timeRemaining);
+      if (ceilSec <= 5 && ceilSec > 0 && ceilSec !== this.state.lastCountdownBeep) {
+        this.state.lastCountdownBeep = ceilSec;
+        this.sound.playCountdown();
+      }
+    }
 
     this._updateHud();
 
-    if (this.canoe.health <= 0) {
-      this._triggerGameOver('Your canoe took too many hits in the rapids.');
-    } else if (this.state.timeRemaining <= 0) {
-      this._triggerGameOver('Time ran out before reaching the finish line.');
-    } else if (this.state.distance >= levelCfg.targetDistance) {
-      this._finishLevel();
+    // Win / Failure checks
+    if (this.planet.health <= 0) {
+      this.state.failureReason = 'Planet integrity reached 0%.';
+      this.sound.playFailure();
+      this.setState(GAME_STATES.FAILURE);
+    } else if (cfg.objectiveType === 'INTERCEPT' && this.state.interceptions >= cfg.targetInterceptions) {
+      this.state.score += CONFIG.SCORING.LEVEL_CLEAR_BONUS;
+      this.sound.playVictory();
+      this.setState(GAME_STATES.LEVEL_COMPLETE);
+    } else if (cfg.objectiveType === 'SURVIVE_COUNTDOWN' && this.state.timeRemaining <= 0) {
+      this.state.score += CONFIG.SCORING.LEVEL_CLEAR_BONUS + Math.floor(this.planet.health * 5);
+      this.sound.playVictory();
+      this.setState(GAME_STATES.VICTORY);
     }
   }
 
   _render() {
-    const levelCfg = LEVEL_CONFIGS[this.state.currentLevel];
-    const distanceRemaining = Math.max(0, levelCfg.targetDistance - this.state.distance);
-
     this.ctx.save();
     if (this.state.cameraShake > 0) {
-      const mag = this.state.cameraShake * 24;
+      const mag = this.state.cameraShake * 22;
       this.ctx.translate((Math.random() - 0.5) * mag, (Math.random() - 0.5) * mag);
     }
 
-    this.river.render(this.ctx, levelCfg, distanceRemaining);
-    this.obstacles.render(this.ctx, this.assets);
+    this.bg.render(this.ctx);
+    this.geometry.render(this.ctx);
+    this.planet.render(this.ctx, this.state.screen === GAME_STATES.PLAYING);
+    this.defense.render(this.ctx);
+    this.threats.render(this.ctx, this.assets);
     this.particles.render(this.ctx);
-    this.canoe.render(this.ctx, this.assets);
-
-    if (this.state.screen === GAME_STATES.PLAYING) {
-      this.canoe.renderRhythmCue(this.ctx);
-    }
-
-    // Subtle pointer steering reticle when dragging mouse/touch
-    if (
-      this.state.screen === GAME_STATES.PLAYING &&
-      this.input.pointer.active &&
-      this.input.pointer.logicalX !== null &&
-      this.input.pointer.logicalY !== null
-    ) {
-      const px = this.input.pointer.logicalX;
-      const py = this.input.pointer.logicalY;
-      this.ctx.save();
-      this.ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
-      this.ctx.lineWidth = 2;
-      this.ctx.setLineDash([4, 4]);
-      this.ctx.beginPath();
-      this.ctx.moveTo(this.canoe.x, this.canoe.y);
-      this.ctx.lineTo(px, py);
-      this.ctx.stroke();
-      this.ctx.setLineDash([]);
-      this.ctx.beginPath();
-      this.ctx.arc(px, py, 10, 0, Math.PI * 2);
-      this.ctx.stroke();
-      this.ctx.restore();
-    }
 
     this.ctx.restore();
   }
 
-  _loop(timestamp) {
-    const rawDt = (timestamp - this.lastTimestamp) / 1000;
-    this.lastTimestamp = timestamp;
-    const dt = Math.min(CONFIG.MAX_DT, Math.max(0, rawDt));
+  _loop(ts) {
+    const dt = Math.min(CONFIG.MAX_DT, Math.max(0, (ts - this.lastTimestamp) / 1000));
+    this.lastTimestamp = ts;
 
     this._update(dt);
     this._render();
@@ -1845,8 +1482,8 @@ class Game {
 
 window.addEventListener('DOMContentLoaded', () => {
   const game = new Game();
-  window.canoeGame = game;
+  window.planetDefender = game;
   game.init().catch((err) => {
-    console.error('Failed to initialize Canoe Challenge G0263:', err);
+    console.error('Planet Defender initialization error:', err);
   });
 });
