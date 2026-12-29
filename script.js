@@ -204,6 +204,7 @@ class InputHandler {
     this.justPressed = new Set();
     this.pointer = {
       active: false,
+      justPressed: false,
       rightBoost: false,
       clientX: 0,
       clientY: 0,
@@ -236,6 +237,9 @@ class InputHandler {
       if (e.button === 2) {
         this.pointer.rightBoost = true;
       } else {
+        if (!this.pointer.active) {
+          this.pointer.justPressed = true;
+        }
         this.pointer.active = true;
       }
       this.updatePointerFromEvent(e);
@@ -308,6 +312,7 @@ class InputHandler {
     this.keys.clear();
     this.justPressed.clear();
     this.pointer.active = false;
+    this.pointer.justPressed = false;
     this.pointer.rightBoost = false;
     this.pointer.logicalX = null;
     this.pointer.logicalY = null;
@@ -346,8 +351,17 @@ class InputHandler {
     return false;
   }
 
+  consumePointerJustPressed() {
+    if (this.pointer.justPressed) {
+      this.pointer.justPressed = false;
+      return true;
+    }
+    return false;
+  }
+
   clearFrameJustPressed() {
     this.justPressed.clear();
+    this.pointer.justPressed = false;
   }
 
   getSteeringAxis(playerX) {
@@ -497,10 +511,12 @@ class RiverScene {
       }
     }
 
-    // Distinct current zones (fast-water chutes)
+    // Distinct directional current zones: favorable, opposing, and cross currents
     this.currentZones = [
-      { xNorm: 0.5, y: 120, width: 130, height: 260, boost: 75 },
-      { xNorm: 0.32, y: 520, width: 115, height: 240, boost: 65 }
+      { kind: 'favorable', xNorm: 0.5, y: 110, width: 132, height: 240, dirX: 0, dirY: 1, strength: 135, speedBias: 85, flowPhase: 0 },
+      { kind: 'cross_right', xNorm: 0.28, y: 410, width: 145, height: 185, dirX: 0.94, dirY: 0.2, strength: 250, speedBias: 15, flowPhase: 0.3 },
+      { kind: 'opposing', xNorm: 0.72, y: 650, width: 125, height: 210, dirX: 0, dirY: -1, strength: 145, speedBias: -75, flowPhase: 0.6 },
+      { kind: 'cross_left', xNorm: 0.55, y: 920, width: 145, height: 185, dirX: -0.94, dirY: 0.2, strength: 250, speedBias: 15, flowPhase: 0.15 }
     ];
 
     this.trees = [];
@@ -545,7 +561,7 @@ class RiverScene {
     return { left, right, width: right - left };
   }
 
-  getCurrentBoostAt(x, y, levelConfig) {
+  getCurrentForceAt(x, y, levelConfig) {
     const { left, width } = this.getRiverBounds(levelConfig);
     for (const cz of this.currentZones) {
       const cx = left + cz.xNorm * width;
@@ -554,10 +570,15 @@ class RiverScene {
         y >= cz.y &&
         y <= cz.y + cz.height
       ) {
-        return cz.boost;
+        return {
+          fx: cz.dirX * cz.strength,
+          fy: cz.dirY * cz.strength,
+          speedBias: cz.speedBias,
+          kind: cz.kind
+        };
       }
     }
-    return 0;
+    return { fx: 0, fy: 0, speedBias: 0, kind: null };
   }
 
   update(dt, flowSpeed) {
@@ -581,8 +602,9 @@ class RiverScene {
 
     for (const cz of this.currentZones) {
       cz.y += flowSpeed * 0.85 * dt;
+      cz.flowPhase = (cz.flowPhase + dt * 1.4) % 1;
       if (cz.y > CONFIG.LOGICAL_HEIGHT + 60) {
-        cz.y = -cz.height - 80;
+        cz.y = -cz.height - 120;
         cz.xNorm = 0.22 + Math.random() * 0.56;
       }
     }
@@ -659,29 +681,66 @@ class RiverScene {
     ctx.fill();
     ctx.clip();
 
-    // 3. Current Zones (fast-water chutes with directional cues)
+    // 3. Directional Current Zones (favorable, opposing, and cross currents)
     for (const cz of this.currentZones) {
       const cx = left + cz.xNorm * width;
+      const zoneLeft = cx - cz.width * 0.5;
+      const isFavorable = cz.kind === 'favorable';
+      const isOpposing = cz.kind === 'opposing';
+
+      const rgb = isFavorable
+        ? '56, 189, 248'
+        : isOpposing
+          ? '251, 146, 60'
+          : '250, 204, 21';
+
       const czGrad = ctx.createLinearGradient(0, cz.y, 0, cz.y + cz.height);
-      czGrad.addColorStop(0, 'rgba(125, 211, 252, 0)');
-      czGrad.addColorStop(0.2, 'rgba(125, 211, 252, 0.16)');
-      czGrad.addColorStop(0.8, 'rgba(125, 211, 252, 0.16)');
-      czGrad.addColorStop(1, 'rgba(125, 211, 252, 0)');
+      czGrad.addColorStop(0, `rgba(${rgb}, 0)`);
+      czGrad.addColorStop(0.18, `rgba(${rgb}, 0.18)`);
+      czGrad.addColorStop(0.82, `rgba(${rgb}, 0.18)`);
+      czGrad.addColorStop(1, `rgba(${rgb}, 0)`);
 
       ctx.fillStyle = czGrad;
-      ctx.fillRect(cx - cz.width * 0.5, cz.y, cz.width, cz.height);
+      ctx.fillRect(zoneLeft, cz.y, cz.width, cz.height);
 
-      // Subtle dashed lane borders
-      ctx.strokeStyle = 'rgba(186, 230, 253, 0.25)';
+      // Subtle dashed zone borders
+      ctx.strokeStyle = `rgba(${rgb}, 0.42)`;
       ctx.lineWidth = 1.5;
-      ctx.setLineDash([8, 10]);
+      ctx.setLineDash([7, 9]);
       ctx.beginPath();
-      ctx.moveTo(cx - cz.width * 0.5, cz.y + 18);
-      ctx.lineTo(cx - cz.width * 0.5, cz.y + cz.height - 18);
-      ctx.moveTo(cx + cz.width * 0.5, cz.y + 18);
-      ctx.lineTo(cx + cz.width * 0.5, cz.y + cz.height - 18);
+      ctx.moveTo(zoneLeft, cz.y + 16);
+      ctx.lineTo(zoneLeft, cz.y + cz.height - 16);
+      ctx.moveTo(zoneLeft + cz.width, cz.y + 16);
+      ctx.lineTo(zoneLeft + cz.width, cz.y + cz.height - 16);
       ctx.stroke();
       ctx.setLineDash([]);
+
+      // Animated directional flow chevrons inside the zone
+      const angle = Math.atan2(cz.dirY, cz.dirX);
+      const cols = 2;
+      const rows = 4;
+      ctx.strokeStyle = `rgba(${rgb}, 0.78)`;
+      ctx.lineWidth = 2.4;
+      for (let r = 0; r < rows; r += 1) {
+        for (let c = 0; c < cols; c += 1) {
+          const tRow = ((r + cz.flowPhase * (cz.dirY < 0 ? -1 : 1) + rows) % rows) / rows;
+          const tCol = Math.abs(cz.dirX) > 0.3
+            ? ((c + cz.flowPhase * Math.sign(cz.dirX) + cols) % cols) / cols
+            : (c + 0.5) / cols;
+          const ax = zoneLeft + 20 + tCol * (cz.width - 40);
+          const ay = cz.y + 24 + tRow * (cz.height - 48);
+
+          ctx.save();
+          ctx.translate(ax, ay);
+          ctx.rotate(angle);
+          ctx.beginPath();
+          ctx.moveTo(-6, -7);
+          ctx.lineTo(5, 0);
+          ctx.lineTo(-6, 7);
+          ctx.stroke();
+          ctx.restore();
+        }
+      }
     }
 
     // 4. Flowing water streamlines
@@ -696,13 +755,13 @@ class RiverScene {
       ctx.stroke();
     }
 
-    // 5. Animated directional flow chevrons (communicate downstream current)
-    ctx.strokeStyle = 'rgba(224, 242, 254, 0.34)';
+    // 5. Ambient downstream directional flow chevrons
     ctx.lineWidth = 2.2;
     for (const c of this.flowChevrons) {
       const cx = left + c.xNorm * width;
-      const inCurrent = this.getCurrentBoostAt(cx, c.y, levelConfig) > 0;
-      ctx.strokeStyle = inCurrent ? 'rgba(224, 242, 254, 0.55)' : 'rgba(186, 230, 253, 0.26)';
+      const force = this.getCurrentForceAt(cx, c.y, levelConfig);
+      if (force.kind !== null) continue; // Zone renders its own directional chevrons
+      ctx.strokeStyle = 'rgba(186, 230, 253, 0.26)';
       ctx.beginPath();
       ctx.moveTo(cx - 10, c.y - 6);
       ctx.lineTo(cx, c.y + 4);
@@ -843,6 +902,44 @@ class Canoe {
     this.paddlePhase = 0;
     this.bobPhase = 0;
     this.isBoosting = false;
+
+    // Paddling rhythm timing mechanic
+    this.beatPhase = 0;
+    this.beatDuration = 1.0;
+    this.sweetSpotStart = 0.68;
+    this.sweetSpotEnd = 0.92;
+    this.strokeCooldown = 0;
+    this.lastStrokeResult = null;
+    this.feedbackTimer = 0;
+  }
+
+  evaluatePaddleStroke(particles, state = null) {
+    if (this.strokeCooldown > 0) return null;
+    this.strokeCooldown = 0.22;
+
+    if (this.beatPhase >= this.sweetSpotStart && this.beatPhase <= this.sweetSpotEnd) {
+      this.forwardSpeed = Math.min(
+        CONFIG.PLAYER.MAX_FORWARD_SPEED * CONFIG.PLAYER.BOOST_MULTIPLIER,
+        this.forwardSpeed + 95
+      );
+      this.stamina = Math.min(CONFIG.PLAYER.MAX_STAMINA, this.stamina + 6);
+      if (state) state.score += 25;
+      this.lastStrokeResult = 'PERFECT';
+      this.feedbackTimer = 0.85;
+      if (particles) {
+        particles.emitSplash(this.x, this.y + 18, 10, 'rgba(52, 211, 153, 0.9)');
+      }
+      return 'PERFECT';
+    }
+
+    const result = this.beatPhase < this.sweetSpotStart ? 'EARLY' : 'LATE';
+    this.forwardSpeed = Math.min(CONFIG.PLAYER.MAX_FORWARD_SPEED, this.forwardSpeed + 22);
+    this.lastStrokeResult = result;
+    this.feedbackTimer = 0.75;
+    if (particles) {
+      particles.emitSplash(this.x, this.y + 18, 4, 'rgba(251, 191, 36, 0.65)');
+    }
+    return result;
   }
 
   updateIdle(dt) {
@@ -851,10 +948,27 @@ class Canoe {
     this.angle = Math.sin(this.bobPhase) * 0.04;
   }
 
-  update(dt, input, riverBounds, levelConfig, particles, currentBoost = 0) {
+  update(dt, input, riverBounds, levelConfig, particles, currentForce = { fx: 0, fy: 0, speedBias: 0, kind: null }, state = null) {
     this.bobPhase += dt * 4;
     if (this.invulnTimer > 0) {
       this.invulnTimer = Math.max(0, this.invulnTimer - dt);
+    }
+
+    // Advance rhythm beat & feedback timers
+    this.beatPhase = (this.beatPhase + dt / this.beatDuration) % 1;
+    if (this.strokeCooldown > 0) {
+      this.strokeCooldown = Math.max(0, this.strokeCooldown - dt);
+    }
+    if (this.feedbackTimer > 0) {
+      this.feedbackTimer = Math.max(0, this.feedbackTimer - dt);
+    }
+
+    // Evaluate timed paddle stroke on key tap or left-click
+    const tappedPaddle =
+      (typeof input.consumeJustPressed === 'function' && (input.consumeJustPressed('KeyW') || input.consumeJustPressed('ArrowUp'))) ||
+      (typeof input.consumePointerJustPressed === 'function' && input.consumePointerJustPressed());
+    if (tappedPaddle) {
+      this.evaluatePaddleStroke(particles, state);
     }
 
     const steer = input.getSteeringAxis(this.x);
@@ -870,11 +984,12 @@ class Canoe {
       this.stamina = Math.min(CONFIG.PLAYER.MAX_STAMINA, this.stamina + CONFIG.PLAYER.STAMINA_REGEN * dt);
     }
 
-    // 1. Forward velocity with acceleration, deceleration, and water-drag inertia
-    const ambientCurrent = levelConfig.currentSpeed + currentBoost;
-    const maxAllowed = this.isBoosting
+    // 1. Forward velocity with acceleration, deceleration, water-drag inertia & delta-time current force
+    const ambientCurrent = levelConfig.currentSpeed + currentForce.speedBias;
+    const currentCapBonus = Math.max(0, currentForce.speedBias);
+    const maxAllowed = (this.isBoosting
       ? CONFIG.PLAYER.MAX_FORWARD_SPEED * CONFIG.PLAYER.BOOST_MULTIPLIER
-      : CONFIG.PLAYER.MAX_FORWARD_SPEED;
+      : CONFIG.PLAYER.MAX_FORWARD_SPEED) + currentCapBonus;
 
     if (this.isBoosting) {
       this.forwardSpeed += CONFIG.PLAYER.FORWARD_ACCEL * 1.65 * dt;
@@ -886,6 +1001,8 @@ class Canoe {
       // Glide toward ambient river current speed using hydrodynamic drag
       this.forwardSpeed += (ambientCurrent - this.forwardSpeed) * Math.min(1, CONFIG.PLAYER.WATER_DRAG * dt);
     }
+    // Apply delta-time longitudinal current force (favorable > 0, opposing < 0)
+    this.forwardSpeed += currentForce.fy * dt;
     this.forwardSpeed = Math.max(CONFIG.PLAYER.MIN_FORWARD_SPEED, Math.min(maxAllowed, this.forwardSpeed));
 
     // 2. Boat steering torque + angular damping (yaw inertia)
@@ -900,10 +1017,10 @@ class Canoe {
     }
     this.angle = Math.max(-CONFIG.PLAYER.MAX_YAW, Math.min(CONFIG.PLAYER.MAX_YAW, this.angle));
 
-    // 3. Lateral velocity combines hull heading projection + paddle thrust + water drag inertia
+    // 3. Lateral velocity combines hull heading projection + paddle thrust + delta-time cross-current force + water drag
     const headingLateral = Math.sin(this.angle) * this.forwardSpeed * 0.72;
     const paddleLateral = steer * CONFIG.PLAYER.STEER_ACCEL * (this.isBoosting ? 1.2 : 1.0);
-    this.vx += (paddleLateral + headingLateral * 1.4) * dt;
+    this.vx += (paddleLateral + headingLateral * 1.4 + currentForce.fx) * dt;
     this.vx -= this.vx * Math.min(1, CONFIG.PLAYER.LATERAL_DRAG * dt);
     this.x += this.vx * dt;
 
@@ -999,6 +1116,71 @@ class Canoe {
       ctx.fillStyle = '#d97706';
       ctx.fillRect(-w * 0.5, -h * 0.5, w, h);
     }
+
+    ctx.restore();
+
+    // Floating stroke feedback near canoe
+    if (this.feedbackTimer > 0 && this.lastStrokeResult) {
+      const alpha = Math.min(1, this.feedbackTimer * 1.6);
+      const lift = (0.85 - this.feedbackTimer) * 22;
+      const color = this.lastStrokeResult === 'PERFECT'
+        ? `rgba(52, 211, 153, ${alpha})`
+        : this.lastStrokeResult === 'EARLY'
+          ? `rgba(251, 191, 36, ${alpha})`
+          : `rgba(251, 146, 60, ${alpha})`;
+      const label = this.lastStrokeResult === 'PERFECT' ? 'PERFECT STROKE!' : this.lastStrokeResult;
+      ctx.save();
+      ctx.font = 'bold 13px "Segoe UI", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillStyle = color;
+      ctx.fillText(label, this.x, this.y - h * 0.68 - lift);
+      ctx.restore();
+    }
+  }
+
+  renderRhythmCue(ctx) {
+    const barW = 240;
+    const barH = 14;
+    const x = (CONFIG.LOGICAL_WIDTH - barW) * 0.5;
+    const y = CONFIG.LOGICAL_HEIGHT - 68;
+
+    ctx.save();
+    // Backdrop pill
+    ctx.fillStyle = 'rgba(7, 25, 33, 0.84)';
+    ctx.strokeStyle = 'rgba(155, 224, 255, 0.28)';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(x - 10, y - 22, barW + 20, barH + 30, 10);
+    ctx.fill();
+    ctx.stroke();
+
+    // Label
+    ctx.font = 'bold 10px "Segoe UI", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillStyle = '#9ec5d8';
+    ctx.fillText('STROKE RHYTHM (TAP W/↑ OR CLICK)', x, y - 9);
+
+    // Track
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.12)';
+    ctx.beginPath();
+    ctx.roundRect(x, y, barW, barH, 7);
+    ctx.fill();
+
+    // Sweet-spot timing window
+    const sweetX = x + this.sweetSpotStart * barW;
+    const sweetW = (this.sweetSpotEnd - this.sweetSpotStart) * barW;
+    ctx.fillStyle = 'rgba(52, 211, 153, 0.62)';
+    ctx.beginPath();
+    ctx.roundRect(sweetX, y, sweetW, barH, 5);
+    ctx.fill();
+
+    // Sweeping beat marker
+    const markerX = x + this.beatPhase * barW;
+    const inSweet = this.beatPhase >= this.sweetSpotStart && this.beatPhase <= this.sweetSpotEnd;
+    ctx.fillStyle = inSweet ? '#fef08a' : '#f8fafc';
+    ctx.beginPath();
+    ctx.roundRect(markerX - 3, y - 3, 6, barH + 6, 3);
+    ctx.fill();
 
     ctx.restore();
   }
@@ -1526,17 +1708,17 @@ class Game {
       this.startLevel(this.state.currentLevel);
     }
 
-    this.input.clearFrameJustPressed();
-
     const levelCfg = LEVEL_CONFIGS[this.state.currentLevel];
 
     if (this.state.screen === GAME_STATES.MENU) {
+      this.input.clearFrameJustPressed();
       this.river.update(dt, levelCfg.currentSpeed * 0.7);
       this.canoe.updateIdle(dt);
       return;
     }
 
     if (this.state.screen !== GAME_STATES.PLAYING) {
+      this.input.clearFrameJustPressed();
       return;
     }
 
@@ -1546,8 +1728,9 @@ class Game {
 
     const riverBounds = this.river.getRiverBounds(levelCfg);
     const channelBounds = this.river.getChannelBoundsAt(this.canoe.y, levelCfg);
-    const currentBoost = this.river.getCurrentBoostAt(this.canoe.x, this.canoe.y, levelCfg);
-    this.canoe.update(dt, this.input, channelBounds, levelCfg, this.particles, currentBoost);
+    const currentForce = this.river.getCurrentForceAt(this.canoe.x, this.canoe.y, levelCfg);
+    this.canoe.update(dt, this.input, channelBounds, levelCfg, this.particles, currentForce, this.state);
+    this.input.clearFrameJustPressed();
 
     const scrollSpeed = this.canoe.forwardSpeed;
     this.river.update(dt, scrollSpeed);
@@ -1586,6 +1769,10 @@ class Game {
     this.obstacles.render(this.ctx, this.assets);
     this.particles.render(this.ctx);
     this.canoe.render(this.ctx, this.assets);
+
+    if (this.state.screen === GAME_STATES.PLAYING) {
+      this.canoe.renderRhythmCue(this.ctx);
+    }
 
     // Subtle pointer steering reticle when dragging mouse/touch
     if (
