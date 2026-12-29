@@ -294,6 +294,35 @@ kbd {
   border: 1px solid rgba(255, 255, 255, 0.2);
 }
 
+.btn-secondary:hover {
+  background: rgba(255, 255, 255, 0.16);
+}
+
+.controls-bar {
+  position: absolute;
+  bottom: 10px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 14px;
+  padding: 6px 14px;
+  background: rgba(7, 25, 33, 0.72);
+  border: 1px solid var(--border-glass);
+  backdrop-filter: blur(6px);
+  border-radius: 999px;
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  pointer-events: none;
+  z-index: 5;
+  white-space: nowrap;
+}
+
+#game-canvas:focus {
+  outline: none;
+}
+
 @media (max-width: 720px) {
   #game-shell {
     padding: 6px;
@@ -306,5 +335,9 @@ kbd {
 
   .bar-track {
     width: 72px;
+  }
+
+  .controls-bar {
+    display: none;
   }
 }

@@ -197,16 +197,27 @@ class AssetLoader {
 }
 
 class InputHandler {
-  constructor(canvas) {
+  constructor(canvas, onFocusLost = null) {
     this.canvas = canvas;
+    this.onFocusLost = onFocusLost;
     this.keys = new Set();
     this.justPressed = new Set();
-    this.pointerActive = false;
-    this.pointerTargetX = null;
+    this.pointer = {
+      active: false,
+      rightBoost: false,
+      clientX: 0,
+      clientY: 0,
+      logicalX: null,
+      logicalY: null
+    };
 
     this._onKeyDown = (e) => {
       if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
         e.preventDefault();
+      }
+      // Prevent duplicate action triggers from OS key auto-repeat
+      if (e.repeat) {
+        return;
       }
       if (!this.keys.has(e.code)) {
         this.justPressed.add(e.code);
@@ -219,33 +230,108 @@ class InputHandler {
     };
 
     this._onPointerDown = (e) => {
-      this.pointerActive = true;
-      this._updatePointerX(e);
+      if (this.canvas && typeof this.canvas.focus === 'function') {
+        this.canvas.focus({ preventScroll: true });
+      }
+      if (e.button === 2) {
+        this.pointer.rightBoost = true;
+      } else {
+        this.pointer.active = true;
+      }
+      this.updatePointerFromEvent(e);
     };
 
     this._onPointerMove = (e) => {
-      if (this.pointerActive) {
-        this._updatePointerX(e);
+      if (this.pointer.active || this.pointer.rightBoost) {
+        this.updatePointerFromEvent(e);
       }
     };
 
-    this._onPointerUp = () => {
-      this.pointerActive = false;
-      this.pointerTargetX = null;
+    this._onPointerUp = (e) => {
+      if (e.button === 2) {
+        this.pointer.rightBoost = false;
+      } else {
+        this.pointer.active = false;
+        this.pointer.logicalX = null;
+        this.pointer.logicalY = null;
+      }
+    };
+
+    this._onContextMenu = (e) => {
+      e.preventDefault();
+    };
+
+    this._onWindowBlur = () => {
+      this.resetAllInputs();
+      if (this.onFocusLost) {
+        this.onFocusLost(false);
+      }
+    };
+
+    this._onVisibilityChange = () => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        this.resetAllInputs();
+        if (this.onFocusLost) {
+          this.onFocusLost(true);
+        }
+      }
     };
 
     window.addEventListener('keydown', this._onKeyDown);
     window.addEventListener('keyup', this._onKeyUp);
+    window.addEventListener('blur', this._onWindowBlur);
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', this._onVisibilityChange);
+    }
     this.canvas.addEventListener('pointerdown', this._onPointerDown);
+    this.canvas.addEventListener('contextmenu', this._onContextMenu);
     window.addEventListener('pointermove', this._onPointerMove);
     window.addEventListener('pointerup', this._onPointerUp);
+    window.addEventListener('pointercancel', this._onWindowBlur);
   }
 
-  _updatePointerX(e) {
+  destroy() {
+    window.removeEventListener('keydown', this._onKeyDown);
+    window.removeEventListener('keyup', this._onKeyUp);
+    window.removeEventListener('blur', this._onWindowBlur);
+    if (typeof document !== 'undefined') {
+      document.removeEventListener('visibilitychange', this._onVisibilityChange);
+    }
+    this.canvas.removeEventListener('pointerdown', this._onPointerDown);
+    this.canvas.removeEventListener('contextmenu', this._onContextMenu);
+    window.removeEventListener('pointermove', this._onPointerMove);
+    window.removeEventListener('pointerup', this._onPointerUp);
+    window.removeEventListener('pointercancel', this._onWindowBlur);
+  }
+
+  resetAllInputs() {
+    this.keys.clear();
+    this.justPressed.clear();
+    this.pointer.active = false;
+    this.pointer.rightBoost = false;
+    this.pointer.logicalX = null;
+    this.pointer.logicalY = null;
+  }
+
+  clientToLogical(clientX, clientY) {
     const rect = this.canvas.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const normX = (e.clientX - rect.left) / rect.width;
-    this.pointerTargetX = normX * CONFIG.LOGICAL_WIDTH;
+    if (rect.width <= 0 || rect.height <= 0) {
+      return { x: null, y: null };
+    }
+    const rawX = ((clientX - rect.left) / rect.width) * CONFIG.LOGICAL_WIDTH;
+    const rawY = ((clientY - rect.top) / rect.height) * CONFIG.LOGICAL_HEIGHT;
+    return {
+      x: Math.max(0, Math.min(CONFIG.LOGICAL_WIDTH, rawX)),
+      y: Math.max(0, Math.min(CONFIG.LOGICAL_HEIGHT, rawY))
+    };
+  }
+
+  updatePointerFromEvent(e) {
+    this.pointer.clientX = e.clientX;
+    this.pointer.clientY = e.clientY;
+    const logical = this.clientToLogical(e.clientX, e.clientY);
+    this.pointer.logicalX = logical.x;
+    this.pointer.logicalY = logical.y;
   }
 
   isDown(code) {
@@ -269,8 +355,8 @@ class InputHandler {
     if (this.isDown('ArrowLeft') || this.isDown('KeyA')) axis -= 1;
     if (this.isDown('ArrowRight') || this.isDown('KeyD')) axis += 1;
 
-    if (axis === 0 && this.pointerActive && this.pointerTargetX !== null) {
-      const diff = this.pointerTargetX - playerX;
+    if (axis === 0 && this.pointer.active && this.pointer.logicalX !== null) {
+      const diff = this.pointer.logicalX - playerX;
       if (Math.abs(diff) > 10) {
         axis = Math.max(-1, Math.min(1, diff / 80));
       }
@@ -278,15 +364,43 @@ class InputHandler {
     return axis;
   }
 
-  getThrottleAxis() {
+  getThrottleAxis(playerY = CONFIG.LOGICAL_HEIGHT * 0.74) {
     let axis = 0;
     if (this.isDown('ArrowUp') || this.isDown('KeyW')) axis += 1;
     if (this.isDown('ArrowDown') || this.isDown('KeyS')) axis -= 1;
+
+    if (axis === 0 && this.pointer.active && this.pointer.logicalY !== null) {
+      const diffY = playerY - this.pointer.logicalY;
+      if (diffY > 35) {
+        axis = 1;
+      } else if (diffY < -55) {
+        axis = -1;
+      } else {
+        axis = 0.5;
+      }
+    }
     return axis;
   }
 
   isBoosting() {
-    return this.isDown('Space') || this.isDown('ShiftLeft') || this.isDown('ShiftRight');
+    return (
+      this.isDown('Space') ||
+      this.isDown('ShiftLeft') ||
+      this.isDown('ShiftRight') ||
+      this.pointer.rightBoost
+    );
+  }
+
+  getInputSnapshot(playerX, playerY) {
+    return {
+      steerAxis: this.getSteeringAxis(playerX),
+      throttleAxis: this.getThrottleAxis(playerY),
+      boostActive: this.isBoosting(),
+      pointerActive: this.pointer.active,
+      pointerLogicalX: this.pointer.logicalX,
+      pointerLogicalY: this.pointer.logicalY,
+      activeKeys: Array.from(this.keys)
+    };
   }
 }
 
@@ -744,7 +858,7 @@ class Canoe {
     }
 
     const steer = input.getSteeringAxis(this.x);
-    const throttle = input.getThrottleAxis();
+    const throttle = input.getThrottleAxis(this.y);
 
     // Boost handling
     const wantsBoost = input.isBoosting();
@@ -1182,6 +1296,7 @@ class Game {
     this.wrapper = document.getElementById('canvas-wrapper');
 
     this.hudEl = document.getElementById('hud');
+    this.controlsBarEl = document.getElementById('controls-bar');
     this.hudLevelEl = document.getElementById('hud-level');
     this.hudScoreEl = document.getElementById('hud-score');
     this.hudTimeEl = document.getElementById('hud-time');
@@ -1196,7 +1311,11 @@ class Game {
     this.overlayActionsEl = document.getElementById('overlay-actions');
 
     this.assets = new AssetLoader();
-    this.input = new InputHandler(this.canvas);
+    this.input = new InputHandler(this.canvas, (isHidden) => {
+      if (isHidden && this.state.screen === GAME_STATES.PLAYING) {
+        this.togglePause();
+      }
+    });
     this.river = new RiverScene();
     this.canoe = new Canoe();
     this.obstacles = new ObstacleManager();
@@ -1266,17 +1385,26 @@ class Game {
     this.particles.clear();
 
     this.hudEl.classList.remove('hidden');
+    if (this.controlsBarEl) this.controlsBarEl.classList.remove('hidden');
     this.overlayEl.classList.add('hidden');
+    if (typeof this.canvas.focus === 'function') {
+      this.canvas.focus({ preventScroll: true });
+    }
     this._updateHud();
   }
 
   togglePause() {
     if (this.state.screen === GAME_STATES.PLAYING) {
       this.state.screen = GAME_STATES.PAUSED;
+      if (this.controlsBarEl) this.controlsBarEl.classList.add('hidden');
       this._renderOverlay();
     } else if (this.state.screen === GAME_STATES.PAUSED) {
       this.state.screen = GAME_STATES.PLAYING;
       this.overlayEl.classList.add('hidden');
+      if (this.controlsBarEl) this.controlsBarEl.classList.remove('hidden');
+      if (typeof this.canvas.focus === 'function') {
+        this.canvas.focus({ preventScroll: true });
+      }
     }
   }
 
@@ -1284,6 +1412,7 @@ class Game {
     const levelCfg = LEVEL_CONFIGS[this.state.currentLevel];
     const timeBonus = Math.floor(this.state.timeRemaining * 10);
     this.state.score += CONFIG.SCORING.LEVEL_CLEAR_BONUS + timeBonus;
+    if (this.controlsBarEl) this.controlsBarEl.classList.add('hidden');
 
     if (this.state.currentLevel < 2) {
       this.state.screen = GAME_STATES.LEVEL_COMPLETE;
@@ -1295,6 +1424,7 @@ class Game {
 
   _triggerGameOver(reason) {
     this.state.screen = GAME_STATES.GAME_OVER;
+    if (this.controlsBarEl) this.controlsBarEl.classList.add('hidden');
     this._renderOverlay(null, reason);
   }
 
@@ -1348,9 +1478,10 @@ class Game {
     this.state = createInitialGameState(1);
     this.state.assetsLoaded = true;
     this.canoe.reset();
-    this.obstacles.reset();
+    this.obstacles.seedPreview(this.river.getRiverBounds(LEVEL_CONFIGS[1]));
     this.particles.clear();
     this.hudEl.classList.add('hidden');
+    if (this.controlsBarEl) this.controlsBarEl.classList.add('hidden');
     this._renderOverlay();
   }
 
@@ -1455,6 +1586,30 @@ class Game {
     this.obstacles.render(this.ctx, this.assets);
     this.particles.render(this.ctx);
     this.canoe.render(this.ctx, this.assets);
+
+    // Subtle pointer steering reticle when dragging mouse/touch
+    if (
+      this.state.screen === GAME_STATES.PLAYING &&
+      this.input.pointer.active &&
+      this.input.pointer.logicalX !== null &&
+      this.input.pointer.logicalY !== null
+    ) {
+      const px = this.input.pointer.logicalX;
+      const py = this.input.pointer.logicalY;
+      this.ctx.save();
+      this.ctx.strokeStyle = 'rgba(56, 189, 248, 0.72)';
+      this.ctx.lineWidth = 2;
+      this.ctx.setLineDash([4, 4]);
+      this.ctx.beginPath();
+      this.ctx.moveTo(this.canoe.x, this.canoe.y);
+      this.ctx.lineTo(px, py);
+      this.ctx.stroke();
+      this.ctx.setLineDash([]);
+      this.ctx.beginPath();
+      this.ctx.arc(px, py, 10, 0, Math.PI * 2);
+      this.ctx.stroke();
+      this.ctx.restore();
+    }
 
     this.ctx.restore();
   }
