@@ -20,9 +20,13 @@ const CONFIG = Object.freeze({
     WATER_DRAG: 2.2,
     STEER_ACCEL: 820,
     LATERAL_DRAG: 4.8,
+    DRIFT_RECOVERY_DRAG: 6.4,
     STEER_TORQUE: 6.8,
     ANGULAR_DAMPING: 7.5,
     MAX_YAW: 0.44,
+    MAX_VX: 340,
+    MAX_VY: 220,
+    MAX_ANGULAR_VEL: 2.8,
     BOOST_MULTIPLIER: 1.55,
     BOOST_STAMINA_COST: 34,
     STAMINA_REGEN: 18,
@@ -47,10 +51,10 @@ const LEVEL_CONFIGS = Object.freeze({
     id: 1,
     name: 'Pinewood Rapids',
     subtitle: 'Wide riverbanks, gentle currents, and forgiving slalom gates.',
-    targetDistance: 2400,
-    timeLimit: 75,
+    targetDistance: 2600,
+    timeLimit: 52,
     riverWidthRatio: 0.66,
-    currentSpeed: 165,
+    currentSpeed: 150,
     obstacleInterval: 1.1,
     maxObstacles: 14,
     gateInterval: 2.7,
@@ -70,10 +74,10 @@ const LEVEL_CONFIGS = Object.freeze({
     id: 2,
     name: 'Thunder Gorge',
     subtitle: 'Narrow canyon walls, surging currents, and fierce whirlpools.',
-    targetDistance: 3400,
-    timeLimit: 85,
+    targetDistance: 3600,
+    timeLimit: 58,
     riverWidthRatio: 0.52,
-    currentSpeed: 240,
+    currentSpeed: 205,
     obstacleInterval: 0.78,
     maxObstacles: 22,
     gateInterval: 2.35,
@@ -909,6 +913,7 @@ class Canoe {
     this.sweetSpotStart = 0.68;
     this.sweetSpotEnd = 0.92;
     this.strokeCooldown = 0;
+    this.strokeAuthorityTimer = 0;
     this.lastStrokeResult = null;
     this.feedbackTimer = 0;
   }
@@ -917,11 +922,18 @@ class Canoe {
     if (this.strokeCooldown > 0) return null;
     this.strokeCooldown = 0.22;
 
+    const cosA = Math.cos(this.angle);
+    const sinA = Math.sin(this.angle);
+
     if (this.beatPhase >= this.sweetSpotStart && this.beatPhase <= this.sweetSpotEnd) {
+      const thrust = 95;
       this.forwardSpeed = Math.min(
         CONFIG.PLAYER.MAX_FORWARD_SPEED * CONFIG.PLAYER.BOOST_MULTIPLIER,
-        this.forwardSpeed + 95
+        this.forwardSpeed + thrust * cosA
       );
+      this.vx = Math.max(-CONFIG.PLAYER.MAX_VX, Math.min(CONFIG.PLAYER.MAX_VX, this.vx + thrust * sinA * 0.4));
+      this.angularVelocity *= 0.85;
+      this.strokeAuthorityTimer = 0.45;
       this.stamina = Math.min(CONFIG.PLAYER.MAX_STAMINA, this.stamina + 6);
       if (state) state.score += 25;
       this.lastStrokeResult = 'PERFECT';
@@ -933,7 +945,10 @@ class Canoe {
     }
 
     const result = this.beatPhase < this.sweetSpotStart ? 'EARLY' : 'LATE';
-    this.forwardSpeed = Math.min(CONFIG.PLAYER.MAX_FORWARD_SPEED, this.forwardSpeed + 22);
+    const weakThrust = 20;
+    this.forwardSpeed = Math.min(CONFIG.PLAYER.MAX_FORWARD_SPEED, this.forwardSpeed + weakThrust * cosA);
+    this.vx = Math.max(-CONFIG.PLAYER.MAX_VX, Math.min(CONFIG.PLAYER.MAX_VX, this.vx + weakThrust * sinA * 0.3));
+    this.angularVelocity += (result === 'EARLY' ? -0.16 : 0.16);
     this.lastStrokeResult = result;
     this.feedbackTimer = 0.75;
     if (particles) {
@@ -958,6 +973,9 @@ class Canoe {
     this.beatPhase = (this.beatPhase + dt / this.beatDuration) % 1;
     if (this.strokeCooldown > 0) {
       this.strokeCooldown = Math.max(0, this.strokeCooldown - dt);
+    }
+    if (this.strokeAuthorityTimer > 0) {
+      this.strokeAuthorityTimer = Math.max(0, this.strokeAuthorityTimer - dt);
     }
     if (this.feedbackTimer > 0) {
       this.feedbackTimer = Math.max(0, this.feedbackTimer - dt);
@@ -1005,29 +1023,41 @@ class Canoe {
     this.forwardSpeed += currentForce.fy * dt;
     this.forwardSpeed = Math.max(CONFIG.PLAYER.MIN_FORWARD_SPEED, Math.min(maxAllowed, this.forwardSpeed));
 
-    // 2. Boat steering torque + angular damping (yaw inertia)
+    // 2. Boat steering torque + cross-current yaw torque + angular damping (yaw inertia)
     const speedFactor = 0.65 + 0.35 * (this.forwardSpeed / CONFIG.PLAYER.MAX_FORWARD_SPEED);
-    this.angularVelocity += steer * CONFIG.PLAYER.STEER_TORQUE * speedFactor * dt;
+    const authorityMult = this.strokeAuthorityTimer > 0 ? 1.18 : 1.0;
+    const currentYawTorque = currentForce.fx * 0.0022;
+    this.angularVelocity += (steer * CONFIG.PLAYER.STEER_TORQUE * speedFactor * authorityMult + currentYawTorque) * dt;
     this.angularVelocity -= this.angularVelocity * Math.min(1, CONFIG.PLAYER.ANGULAR_DAMPING * dt);
+    this.angularVelocity = Math.max(-CONFIG.PLAYER.MAX_ANGULAR_VEL, Math.min(CONFIG.PLAYER.MAX_ANGULAR_VEL, this.angularVelocity));
     this.angle += this.angularVelocity * dt;
 
-    // Gentle self-righting torque when not steering
+    // Gentle self-righting keel torque when not steering
     if (Math.abs(steer) < 0.05) {
       this.angle -= this.angle * Math.min(1, 3.2 * dt);
     }
     this.angle = Math.max(-CONFIG.PLAYER.MAX_YAW, Math.min(CONFIG.PLAYER.MAX_YAW, this.angle));
 
-    // 3. Lateral velocity combines hull heading projection + paddle thrust + delta-time cross-current force + water drag
+    // 3. Lateral velocity: hull heading projection + paddle thrust + cross-current drift + smooth drift recovery
     const headingLateral = Math.sin(this.angle) * this.forwardSpeed * 0.72;
-    const paddleLateral = steer * CONFIG.PLAYER.STEER_ACCEL * (this.isBoosting ? 1.2 : 1.0);
+    const paddleLateral = steer * CONFIG.PLAYER.STEER_ACCEL * authorityMult * (this.isBoosting ? 1.2 : 1.0);
+    const inCrossCurrent = Math.abs(currentForce.fx) > 1;
+    const lateralDrag = (!inCrossCurrent && Math.abs(steer) < 0.05)
+      ? CONFIG.PLAYER.DRIFT_RECOVERY_DRAG
+      : CONFIG.PLAYER.LATERAL_DRAG;
+
     this.vx += (paddleLateral + headingLateral * 1.4 + currentForce.fx) * dt;
-    this.vx -= this.vx * Math.min(1, CONFIG.PLAYER.LATERAL_DRAG * dt);
+    this.vx -= this.vx * Math.min(1, lateralDrag * dt);
+    this.vx = Math.max(-CONFIG.PLAYER.MAX_VX, Math.min(CONFIG.PLAYER.MAX_VX, this.vx));
+    if (!Number.isFinite(this.vx)) this.vx = 0;
     this.x += this.vx * dt;
 
     // Subtle vertical surge/setback inertia within playable screen bounds
     const targetY = CONFIG.LOGICAL_HEIGHT * (this.isBoosting ? 0.69 : 0.74 - throttle * 0.045);
     const desiredVy = (targetY - this.y) * 4.5;
     this.vy += (desiredVy - this.vy) * Math.min(1, 6.0 * dt);
+    this.vy = Math.max(-CONFIG.PLAYER.MAX_VY, Math.min(CONFIG.PLAYER.MAX_VY, this.vy));
+    if (!Number.isFinite(this.vy)) this.vy = 0;
     this.y = Math.max(120, Math.min(CONFIG.LOGICAL_HEIGHT - 70, this.y + this.vy * dt));
 
     // 4. Strict river channel boundary enforcement (prevents leaving playable channel)
