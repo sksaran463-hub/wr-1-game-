@@ -10,14 +10,19 @@ const CONFIG = Object.freeze({
   LOGICAL_HEIGHT: 720,
   MAX_DT: 0.05,
   PLAYER: {
-    WIDTH: 34,
-    HEIGHT: 74,
+    WIDTH: 36,
+    HEIGHT: 78,
     BASE_FORWARD_SPEED: 220,
-    MIN_FORWARD_SPEED: 110,
-    MAX_FORWARD_SPEED: 390,
-    LATERAL_SPEED: 340,
-    FORWARD_ACCEL: 280,
-    DRAG: 4.5,
+    MIN_FORWARD_SPEED: 105,
+    MAX_FORWARD_SPEED: 410,
+    FORWARD_ACCEL: 310,
+    BRAKE_DECEL: 340,
+    WATER_DRAG: 2.2,
+    STEER_ACCEL: 820,
+    LATERAL_DRAG: 4.8,
+    STEER_TORQUE: 6.8,
+    ANGULAR_DAMPING: 7.5,
+    MAX_YAW: 0.44,
     BOOST_MULTIPLIER: 1.55,
     BOOST_STAMINA_COST: 34,
     STAMINA_REGEN: 18,
@@ -136,13 +141,22 @@ class AssetLoader {
   async loadAll(onProgress) {
     const definitions = {
       canoe: `
-        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 128">
-          <path d="M32 4 C48 26 52 54 52 64 C52 74 48 102 32 124 C16 102 12 74 12 64 C12 54 16 26 32 4 Z" fill="#d97706" stroke="#78350f" stroke-width="4"/>
-          <path d="M32 16 C42 32 44 54 44 64 C44 74 42 96 32 112 C22 96 20 74 20 64 C20 54 22 32 32 16 Z" fill="#92400e"/>
-          <rect x="20" y="44" width="24" height="8" rx="3" fill="#f59e0b"/>
-          <rect x="20" y="76" width="24" height="8" rx="3" fill="#f59e0b"/>
-          <circle cx="32" cy="64" r="9" fill="#38bdf8" stroke="#0f172a" stroke-width="2.5"/>
-          <circle cx="32" cy="64" r="5" fill="#fde68a"/>
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 136">
+          <!-- Hull shadow & outer shell -->
+          <path d="M32 3 C49 26 54 55 54 68 C54 81 49 110 32 133 C15 110 10 81 10 68 C10 55 15 26 32 3 Z" fill="#ea580c" stroke="#7c2d12" stroke-width="3.5"/>
+          <!-- Racing bow & stern deck caps -->
+          <path d="M32 5 C40 16 44 26 45 34 L19 34 C20 26 24 16 32 5 Z" fill="#facc15"/>
+          <path d="M32 131 C40 120 44 110 45 102 L19 102 C20 110 24 120 32 131 Z" fill="#facc15"/>
+          <!-- Inner cockpit -->
+          <path d="M32 18 C42 35 45 55 45 68 C45 81 42 101 32 118 C22 101 19 81 19 68 C19 55 22 35 32 18 Z" fill="#7c2d12"/>
+          <!-- Wooden gunwale trim & thwarts -->
+          <rect x="19" y="45" width="26" height="6" rx="2.5" fill="#d97706"/>
+          <rect x="19" y="84" width="26" height="6" rx="2.5" fill="#d97706"/>
+          <!-- Paddler shoulders / lifejacket -->
+          <rect x="20" y="57" width="24" height="16" rx="7" fill="#0284c7" stroke="#0f172a" stroke-width="2"/>
+          <!-- Paddler helmet -->
+          <circle cx="32" cy="65" r="8.5" fill="#f8fafc" stroke="#0f172a" stroke-width="2.2"/>
+          <path d="M26 62 Q32 57 38 62" fill="none" stroke="#38bdf8" stroke-width="2.5" stroke-linecap="round"/>
         </svg>`,
       rock: `
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80">
@@ -408,6 +422,13 @@ class RiverScene {
   _getBankContour(y, side) {
     const phase = (y - this.scrollOffset) * 0.0085;
     return Math.sin(phase + (side > 0 ? 1.4 : 0)) * 10;
+  }
+
+  getChannelBoundsAt(y, levelConfig) {
+    const base = this.getRiverBounds(levelConfig);
+    const left = base.left + this._getBankContour(y, -1);
+    const right = base.right + this._getBankContour(y, 1);
+    return { left, right, width: right - left };
   }
 
   getCurrentBoostAt(x, y, levelConfig) {
@@ -701,6 +722,7 @@ class Canoe {
     this.vy = 0;
     this.forwardSpeed = CONFIG.PLAYER.BASE_FORWARD_SPEED;
     this.angle = 0;
+    this.angularVelocity = 0;
     this.health = CONFIG.PLAYER.MAX_HEALTH;
     this.stamina = CONFIG.PLAYER.MAX_STAMINA;
     this.invulnTimer = 0;
@@ -734,46 +756,76 @@ class Canoe {
       this.stamina = Math.min(CONFIG.PLAYER.MAX_STAMINA, this.stamina + CONFIG.PLAYER.STAMINA_REGEN * dt);
     }
 
-    // Forward speed (includes river current zone boost)
-    const targetBase = levelConfig.currentSpeed + currentBoost + throttle * 115;
+    // 1. Forward velocity with acceleration, deceleration, and water-drag inertia
+    const ambientCurrent = levelConfig.currentSpeed + currentBoost;
     const maxAllowed = this.isBoosting
       ? CONFIG.PLAYER.MAX_FORWARD_SPEED * CONFIG.PLAYER.BOOST_MULTIPLIER
       : CONFIG.PLAYER.MAX_FORWARD_SPEED;
-    const targetSpeed = Math.max(
-      CONFIG.PLAYER.MIN_FORWARD_SPEED,
-      Math.min(maxAllowed, this.isBoosting ? targetBase * 1.4 : targetBase)
-    );
-    this.forwardSpeed += (targetSpeed - this.forwardSpeed) * Math.min(1, dt * 4.2);
 
-    // Lateral velocity
-    const targetVx = steer * CONFIG.PLAYER.LATERAL_SPEED * (this.isBoosting ? 1.15 : 1);
-    this.vx += (targetVx - this.vx) * Math.min(1, dt * 9.5);
+    if (this.isBoosting) {
+      this.forwardSpeed += CONFIG.PLAYER.FORWARD_ACCEL * 1.65 * dt;
+    } else if (throttle > 0) {
+      this.forwardSpeed += throttle * CONFIG.PLAYER.FORWARD_ACCEL * dt;
+    } else if (throttle < 0) {
+      this.forwardSpeed += throttle * CONFIG.PLAYER.BRAKE_DECEL * dt;
+    } else {
+      // Glide toward ambient river current speed using hydrodynamic drag
+      this.forwardSpeed += (ambientCurrent - this.forwardSpeed) * Math.min(1, CONFIG.PLAYER.WATER_DRAG * dt);
+    }
+    this.forwardSpeed = Math.max(CONFIG.PLAYER.MIN_FORWARD_SPEED, Math.min(maxAllowed, this.forwardSpeed));
+
+    // 2. Boat steering torque + angular damping (yaw inertia)
+    const speedFactor = 0.65 + 0.35 * (this.forwardSpeed / CONFIG.PLAYER.MAX_FORWARD_SPEED);
+    this.angularVelocity += steer * CONFIG.PLAYER.STEER_TORQUE * speedFactor * dt;
+    this.angularVelocity -= this.angularVelocity * Math.min(1, CONFIG.PLAYER.ANGULAR_DAMPING * dt);
+    this.angle += this.angularVelocity * dt;
+
+    // Gentle self-righting torque when not steering
+    if (Math.abs(steer) < 0.05) {
+      this.angle -= this.angle * Math.min(1, 3.2 * dt);
+    }
+    this.angle = Math.max(-CONFIG.PLAYER.MAX_YAW, Math.min(CONFIG.PLAYER.MAX_YAW, this.angle));
+
+    // 3. Lateral velocity combines hull heading projection + paddle thrust + water drag inertia
+    const headingLateral = Math.sin(this.angle) * this.forwardSpeed * 0.72;
+    const paddleLateral = steer * CONFIG.PLAYER.STEER_ACCEL * (this.isBoosting ? 1.2 : 1.0);
+    this.vx += (paddleLateral + headingLateral * 1.4) * dt;
+    this.vx -= this.vx * Math.min(1, CONFIG.PLAYER.LATERAL_DRAG * dt);
     this.x += this.vx * dt;
 
-    // Slight vertical position shift for speed feedback
-    const targetY = CONFIG.LOGICAL_HEIGHT * (this.isBoosting ? 0.70 : 0.74 - throttle * 0.04);
-    this.y += (targetY - this.y) * Math.min(1, dt * 5);
+    // Subtle vertical surge/setback inertia within playable screen bounds
+    const targetY = CONFIG.LOGICAL_HEIGHT * (this.isBoosting ? 0.69 : 0.74 - throttle * 0.045);
+    const desiredVy = (targetY - this.y) * 4.5;
+    this.vy += (desiredVy - this.vy) * Math.min(1, 6.0 * dt);
+    this.y = Math.max(120, Math.min(CONFIG.LOGICAL_HEIGHT - 70, this.y + this.vy * dt));
 
-    // Riverbank collision clamping
-    const halfW = CONFIG.PLAYER.WIDTH * 0.5 + 8;
+    // 4. Strict river channel boundary enforcement (prevents leaving playable channel)
+    const halfW = CONFIG.PLAYER.WIDTH * 0.5 + 10;
     if (this.x < riverBounds.left + halfW) {
       this.x = riverBounds.left + halfW;
-      this.vx = Math.abs(this.vx) * 0.35;
+      if (this.vx < 0) {
+        this.vx = Math.abs(this.vx) * 0.28;
+        this.angularVelocity = Math.max(0, this.angularVelocity);
+        particles.emitSplash(this.x - 10, this.y, 4, 'rgba(224, 242, 254, 0.7)');
+      }
     } else if (this.x > riverBounds.right - halfW) {
       this.x = riverBounds.right - halfW;
-      this.vx = -Math.abs(this.vx) * 0.35;
+      if (this.vx > 0) {
+        this.vx = -Math.abs(this.vx) * 0.28;
+        this.angularVelocity = Math.min(0, this.angularVelocity);
+        particles.emitSplash(this.x + 10, this.y, 4, 'rgba(224, 242, 254, 0.7)');
+      }
     }
 
-    this.angle = Math.max(-0.38, Math.min(0.38, this.vx / 580));
-    this.paddlePhase += dt * (this.isBoosting ? 14 : 7.5);
+    this.paddlePhase += dt * (this.isBoosting ? 14 : 6.5 + (this.forwardSpeed / 120));
 
     // Wake particles
-    if (Math.random() < (this.isBoosting ? 0.85 : 0.4)) {
+    if (Math.random() < (this.isBoosting ? 0.85 : 0.45)) {
       particles.emit(
         this.x + (Math.random() - 0.5) * 14,
         this.y + CONFIG.PLAYER.HEIGHT * 0.45,
-        (Math.random() - 0.5) * 24,
-        30 + Math.random() * 40,
+        (Math.random() - 0.5) * 24 - this.vx * 0.15,
+        35 + Math.random() * 40,
         this.isBoosting ? 3.8 : 2.4,
         this.isBoosting ? 'rgba(125, 211, 252, 0.8)' : 'rgba(224, 242, 254, 0.55)',
         0.38
@@ -801,6 +853,16 @@ class Canoe {
     ctx.save();
     ctx.translate(this.x, this.y + bobOffset);
     ctx.rotate(this.angle);
+
+    // Bow V-wake in the water
+    ctx.strokeStyle = this.isBoosting ? 'rgba(125, 211, 252, 0.7)' : 'rgba(224, 242, 254, 0.42)';
+    ctx.lineWidth = this.isBoosting ? 2.6 : 1.8;
+    ctx.beginPath();
+    ctx.moveTo(0, -h * 0.48);
+    ctx.lineTo(-w * 0.75, h * 0.38);
+    ctx.moveTo(0, -h * 0.48);
+    ctx.lineTo(w * 0.75, h * 0.38);
+    ctx.stroke();
 
     // Paddle animation
     const paddleSwing = Math.sin(this.paddlePhase) * 0.45;
@@ -1352,8 +1414,9 @@ class Game {
     }
 
     const riverBounds = this.river.getRiverBounds(levelCfg);
+    const channelBounds = this.river.getChannelBoundsAt(this.canoe.y, levelCfg);
     const currentBoost = this.river.getCurrentBoostAt(this.canoe.x, this.canoe.y, levelCfg);
-    this.canoe.update(dt, this.input, riverBounds, levelCfg, this.particles, currentBoost);
+    this.canoe.update(dt, this.input, channelBounds, levelCfg, this.particles, currentBoost);
 
     const scrollSpeed = this.canoe.forwardSpeed;
     this.river.update(dt, scrollSpeed);
