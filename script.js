@@ -1,0 +1,1144 @@
+'use strict';
+
+/**
+ * Canoe Challenge G0263
+ * Single-screen 2D HTML5 Canvas river racing game.
+ */
+
+const CONFIG = Object.freeze({
+  LOGICAL_WIDTH: 1200,
+  LOGICAL_HEIGHT: 720,
+  MAX_DT: 0.05,
+  PLAYER: {
+    WIDTH: 34,
+    HEIGHT: 74,
+    BASE_FORWARD_SPEED: 220,
+    MIN_FORWARD_SPEED: 110,
+    MAX_FORWARD_SPEED: 390,
+    LATERAL_SPEED: 340,
+    FORWARD_ACCEL: 280,
+    DRAG: 4.5,
+    BOOST_MULTIPLIER: 1.55,
+    BOOST_STAMINA_COST: 34,
+    STAMINA_REGEN: 18,
+    MAX_STAMINA: 100,
+    MAX_HEALTH: 100,
+    INVULN_DURATION: 1.15
+  },
+  SCORING: {
+    DISTANCE_RATE: 0.25,
+    GATE_BONUS: 150,
+    PICKUP_BONUS: 100,
+    LEVEL_CLEAR_BONUS: 500
+  },
+  WATER: {
+    RIPPLE_COUNT: 32,
+    BANK_TREE_SPACING: 115
+  }
+});
+
+const LEVEL_CONFIGS = Object.freeze({
+  1: {
+    id: 1,
+    name: 'Pinewood Rapids',
+    subtitle: 'Wide riverbanks, gentle currents, and forgiving slalom gates.',
+    targetDistance: 2400,
+    timeLimit: 75,
+    riverWidthRatio: 0.66,
+    currentSpeed: 165,
+    obstacleInterval: 1.1,
+    maxObstacles: 14,
+    gateInterval: 2.7,
+    pickupInterval: 4.6,
+    weights: { rock: 0.55, log: 0.35, whirlpool: 0.1 },
+    palette: {
+      waterTop: '#16699e',
+      waterBottom: '#0f4c75',
+      currentLine: 'rgba(186, 230, 253, 0.28)',
+      shore: '#c8b083',
+      bank: '#2f6b3c',
+      treeDark: '#1b4332',
+      treeLight: '#2d6a4f'
+    }
+  },
+  2: {
+    id: 2,
+    name: 'Thunder Gorge',
+    subtitle: 'Narrow canyon walls, surging currents, and fierce whirlpools.',
+    targetDistance: 3400,
+    timeLimit: 85,
+    riverWidthRatio: 0.52,
+    currentSpeed: 240,
+    obstacleInterval: 0.78,
+    maxObstacles: 22,
+    gateInterval: 2.35,
+    pickupInterval: 4.1,
+    weights: { rock: 0.44, log: 0.3, whirlpool: 0.26 },
+    palette: {
+      waterTop: '#124e78',
+      waterBottom: '#0b324f',
+      currentLine: 'rgba(147, 197, 253, 0.32)',
+      shore: '#7f786d',
+      bank: '#28453b',
+      treeDark: '#142b24',
+      treeLight: '#22473b'
+    }
+  }
+});
+
+const GAME_STATES = Object.freeze({
+  MENU: 'MENU',
+  PLAYING: 'PLAYING',
+  PAUSED: 'PAUSED',
+  LEVEL_COMPLETE: 'LEVEL_COMPLETE',
+  GAME_OVER: 'GAME_OVER',
+  VICTORY: 'VICTORY'
+});
+
+function createInitialGameState(levelId = 1) {
+  const level = LEVEL_CONFIGS[levelId] || LEVEL_CONFIGS[1];
+  return {
+    screen: GAME_STATES.MENU,
+    currentLevel: level.id,
+    score: 0,
+    distance: 0,
+    timeRemaining: level.timeLimit,
+    elapsedTime: 0,
+    combo: 0,
+    gatesCleared: 0,
+    cameraShake: 0,
+    assetsLoaded: false,
+    loadProgress: 0
+  };
+}
+
+class AssetLoader {
+  constructor() {
+    this.images = new Map();
+  }
+
+  _svgToDataUrl(svg) {
+    return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg.trim())}`;
+  }
+
+  _loadImage(key, svgMarkup) {
+    return new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => {
+        this.images.set(key, img);
+        resolve(img);
+      };
+      img.onerror = (err) => reject(new Error(`Failed to load asset "${key}": ${err}`));
+      img.src = this._svgToDataUrl(svgMarkup);
+    });
+  }
+
+  async loadAll(onProgress) {
+    const definitions = {
+      canoe: `
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 128">
+          <path d="M32 4 C48 26 52 54 52 64 C52 74 48 102 32 124 C16 102 12 74 12 64 C12 54 16 26 32 4 Z" fill="#d97706" stroke="#78350f" stroke-width="4"/>
+          <path d="M32 16 C42 32 44 54 44 64 C44 74 42 96 32 112 C22 96 20 74 20 64 C20 54 22 32 32 16 Z" fill="#92400e"/>
+          <rect x="20" y="44" width="24" height="8" rx="3" fill="#f59e0b"/>
+          <rect x="20" y="76" width="24" height="8" rx="3" fill="#f59e0b"/>
+          <circle cx="32" cy="64" r="9" fill="#38bdf8" stroke="#0f172a" stroke-width="2.5"/>
+          <circle cx="32" cy="64" r="5" fill="#fde68a"/>
+        </svg>`,
+      rock: `
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80">
+          <polygon points="16,58 8,36 24,14 54,10 72,34 64,62 36,70" fill="#64748b" stroke="#334155" stroke-width="4"/>
+          <polygon points="24,14 54,10 46,34 22,36" fill="#94a3b8"/>
+        </svg>`,
+      log: `
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40">
+          <rect x="6" y="8" width="108" height="24" rx="10" fill="#7c4a2d" stroke="#451a03" stroke-width="3"/>
+          <line x1="22" y1="15" x2="54" y2="15" stroke="#a16207" stroke-width="2.5" stroke-linecap="round"/>
+          <line x1="68" y1="24" x2="98" y2="24" stroke="#a16207" stroke-width="2.5" stroke-linecap="round"/>
+          <ellipse cx="14" cy="20" rx="5" ry="9" fill="#d6a56e" stroke="#451a03" stroke-width="2"/>
+        </svg>`,
+      pickup: `
+        <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 48 48">
+          <circle cx="24" cy="24" r="19" fill="#10b981" stroke="#ecfdf5" stroke-width="3"/>
+          <path d="M26 11 L15 26 H23 L21 37 L33 22 H25 Z" fill="#fef08a"/>
+        </svg>`
+    };
+
+    const entries = Object.entries(definitions);
+    let loaded = 0;
+
+    await Promise.all(
+      entries.map(async ([key, svg]) => {
+        await this._loadImage(key, svg);
+        loaded += 1;
+        if (onProgress) {
+          onProgress(loaded / entries.length);
+        }
+      })
+    );
+  }
+
+  get(key) {
+    return this.images.get(key) || null;
+  }
+}
+
+class InputHandler {
+  constructor(canvas) {
+    this.canvas = canvas;
+    this.keys = new Set();
+    this.justPressed = new Set();
+    this.pointerActive = false;
+    this.pointerTargetX = null;
+
+    this._onKeyDown = (e) => {
+      if (['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Space'].includes(e.code)) {
+        e.preventDefault();
+      }
+      if (!this.keys.has(e.code)) {
+        this.justPressed.add(e.code);
+      }
+      this.keys.add(e.code);
+    };
+
+    this._onKeyUp = (e) => {
+      this.keys.delete(e.code);
+    };
+
+    this._onPointerDown = (e) => {
+      this.pointerActive = true;
+      this._updatePointerX(e);
+    };
+
+    this._onPointerMove = (e) => {
+      if (this.pointerActive) {
+        this._updatePointerX(e);
+      }
+    };
+
+    this._onPointerUp = () => {
+      this.pointerActive = false;
+      this.pointerTargetX = null;
+    };
+
+    window.addEventListener('keydown', this._onKeyDown);
+    window.addEventListener('keyup', this._onKeyUp);
+    this.canvas.addEventListener('pointerdown', this._onPointerDown);
+    window.addEventListener('pointermove', this._onPointerMove);
+    window.addEventListener('pointerup', this._onPointerUp);
+  }
+
+  _updatePointerX(e) {
+    const rect = this.canvas.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const normX = (e.clientX - rect.left) / rect.width;
+    this.pointerTargetX = normX * CONFIG.LOGICAL_WIDTH;
+  }
+
+  isDown(code) {
+    return this.keys.has(code);
+  }
+
+  consumeJustPressed(code) {
+    if (this.justPressed.has(code)) {
+      this.justPressed.delete(code);
+      return true;
+    }
+    return false;
+  }
+
+  clearFrameJustPressed() {
+    this.justPressed.clear();
+  }
+
+  getSteeringAxis(playerX) {
+    let axis = 0;
+    if (this.isDown('ArrowLeft') || this.isDown('KeyA')) axis -= 1;
+    if (this.isDown('ArrowRight') || this.isDown('KeyD')) axis += 1;
+
+    if (axis === 0 && this.pointerActive && this.pointerTargetX !== null) {
+      const diff = this.pointerTargetX - playerX;
+      if (Math.abs(diff) > 10) {
+        axis = Math.max(-1, Math.min(1, diff / 80));
+      }
+    }
+    return axis;
+  }
+
+  getThrottleAxis() {
+    let axis = 0;
+    if (this.isDown('ArrowUp') || this.isDown('KeyW')) axis += 1;
+    if (this.isDown('ArrowDown') || this.isDown('KeyS')) axis -= 1;
+    return axis;
+  }
+
+  isBoosting() {
+    return this.isDown('Space') || this.isDown('ShiftLeft') || this.isDown('ShiftRight');
+  }
+}
+
+class ParticleSystem {
+  constructor() {
+    this.particles = [];
+  }
+
+  emit(x, y, vx, vy, radius, color, life) {
+    this.particles.push({ x, y, vx, vy, radius, color, life, maxLife: life });
+  }
+
+  emitSplash(x, y, count = 8, color = 'rgba(224, 242, 254, 0.85)') {
+    for (let i = 0; i < count; i += 1) {
+      const angle = Math.random() * Math.PI * 2;
+      const speed = 40 + Math.random() * 140;
+      this.emit(
+        x,
+        y,
+        Math.cos(angle) * speed,
+        Math.sin(angle) * speed,
+        2 + Math.random() * 4,
+        color,
+        0.35 + Math.random() * 0.3
+      );
+    }
+  }
+
+  update(dt, scrollSpeed) {
+    for (let i = this.particles.length - 1; i >= 0; i -= 1) {
+      const p = this.particles[i];
+      p.life -= dt;
+      if (p.life <= 0) {
+        this.particles.splice(i, 1);
+        continue;
+      }
+      p.x += p.vx * dt;
+      p.y += (p.vy + scrollSpeed * 0.45) * dt;
+    }
+  }
+
+  render(ctx) {
+    for (const p of this.particles) {
+      const alpha = Math.max(0, p.life / p.maxLife);
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.radius, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+    }
+  }
+
+  clear() {
+    this.particles.length = 0;
+  }
+}
+
+class RiverScene {
+  constructor() {
+    this.scrollOffset = 0;
+    this.ripples = [];
+    this.trees = [];
+    this._initDecor();
+  }
+
+  _initDecor() {
+    this.ripples = [];
+    for (let i = 0; i < CONFIG.WATER.RIPPLE_COUNT; i += 1) {
+      this.ripples.push({
+        xNorm: Math.random(),
+        y: Math.random() * CONFIG.LOGICAL_HEIGHT,
+        length: 26 + Math.random() * 46,
+        speedScale: 0.8 + Math.random() * 0.5
+      });
+    }
+
+    this.trees = [];
+    const count = Math.ceil(CONFIG.LOGICAL_HEIGHT / CONFIG.WATER.BANK_TREE_SPACING) + 2;
+    for (let i = 0; i < count; i += 1) {
+      this.trees.push({
+        y: i * CONFIG.WATER.BANK_TREE_SPACING,
+        leftOffset: 24 + Math.random() * 75,
+        rightOffset: 24 + Math.random() * 75,
+        radius: 18 + Math.random() * 14
+      });
+    }
+  }
+
+  getRiverBounds(levelConfig) {
+    const riverWidth = CONFIG.LOGICAL_WIDTH * levelConfig.riverWidthRatio;
+    const left = (CONFIG.LOGICAL_WIDTH - riverWidth) * 0.5;
+    const right = left + riverWidth;
+    return { left, right, width: riverWidth };
+  }
+
+  update(dt, flowSpeed) {
+    this.scrollOffset = (this.scrollOffset + flowSpeed * dt) % CONFIG.LOGICAL_HEIGHT;
+
+    for (const r of this.ripples) {
+      r.y += flowSpeed * r.speedScale * dt;
+      if (r.y > CONFIG.LOGICAL_HEIGHT + 50) {
+        r.y = -50;
+        r.xNorm = Math.random();
+      }
+    }
+
+    const wrapHeight = (Math.ceil(CONFIG.LOGICAL_HEIGHT / CONFIG.WATER.BANK_TREE_SPACING) + 2) * CONFIG.WATER.BANK_TREE_SPACING;
+    for (const t of this.trees) {
+      t.y += flowSpeed * dt;
+      if (t.y > CONFIG.LOGICAL_HEIGHT + 60) {
+        t.y -= wrapHeight;
+      }
+    }
+  }
+
+  render(ctx, levelConfig, distanceRemaining) {
+    const { left, right, width } = this.getRiverBounds(levelConfig);
+    const { palette } = levelConfig;
+
+    // Banks
+    ctx.fillStyle = palette.bank;
+    ctx.fillRect(0, 0, CONFIG.LOGICAL_WIDTH, CONFIG.LOGICAL_HEIGHT);
+
+    // Sandy/rocky shorelines
+    const shoreWidth = 22;
+    ctx.fillStyle = palette.shore;
+    ctx.fillRect(left - shoreWidth, 0, width + shoreWidth * 2, CONFIG.LOGICAL_HEIGHT);
+
+    // Water gradient
+    const waterGrad = ctx.createLinearGradient(0, 0, 0, CONFIG.LOGICAL_HEIGHT);
+    waterGrad.addColorStop(0, palette.waterTop);
+    waterGrad.addColorStop(1, palette.waterBottom);
+    ctx.fillStyle = waterGrad;
+    ctx.fillRect(left, 0, width, CONFIG.LOGICAL_HEIGHT);
+
+    // Flowing water current lines
+    ctx.strokeStyle = palette.currentLine;
+    ctx.lineWidth = 2.5;
+    ctx.lineCap = 'round';
+    for (const r of this.ripples) {
+      const rx = left + 18 + r.xNorm * (width - 36);
+      ctx.beginPath();
+      ctx.moveTo(rx, r.y);
+      ctx.lineTo(rx, r.y + r.length);
+      ctx.stroke();
+    }
+
+    // Finish line banner if approaching end of level
+    if (distanceRemaining <= 450) {
+      const finishY = CONFIG.LOGICAL_HEIGHT * 0.72 - distanceRemaining * 1.1;
+      if (finishY > -40 && finishY < CONFIG.LOGICAL_HEIGHT + 40) {
+        this._renderFinishLine(ctx, left, width, finishY);
+      }
+    }
+
+    // Bank trees
+    for (const t of this.trees) {
+      this._renderTree(ctx, Math.max(24, left - shoreWidth - t.leftOffset), t.y, t.radius, palette);
+      this._renderTree(ctx, Math.min(CONFIG.LOGICAL_WIDTH - 24, right + shoreWidth + t.rightOffset), t.y, t.radius, palette);
+    }
+  }
+
+  _renderTree(ctx, x, y, radius, palette) {
+    ctx.fillStyle = 'rgba(0, 0, 0, 0.22)';
+    ctx.beginPath();
+    ctx.arc(x + 5, y + 6, radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = palette.treeDark;
+    ctx.beginPath();
+    ctx.arc(x, y, radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.fillStyle = palette.treeLight;
+    ctx.beginPath();
+    ctx.arc(x - radius * 0.18, y - radius * 0.18, radius * 0.65, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  _renderFinishLine(ctx, left, width, y) {
+    const squares = 16;
+    const sqW = width / squares;
+    for (let i = 0; i < squares; i += 1) {
+      ctx.fillStyle = i % 2 === 0 ? '#ffffff' : '#0f172a';
+      ctx.fillRect(left + i * sqW, y - 10, sqW, 10);
+      ctx.fillStyle = i % 2 === 0 ? '#0f172a' : '#ffffff';
+      ctx.fillRect(left + i * sqW, y, sqW, 10);
+    }
+  }
+}
+
+class Canoe {
+  constructor() {
+    this.reset();
+  }
+
+  reset() {
+    this.x = CONFIG.LOGICAL_WIDTH * 0.5;
+    this.y = CONFIG.LOGICAL_HEIGHT * 0.74;
+    this.vx = 0;
+    this.vy = 0;
+    this.forwardSpeed = CONFIG.PLAYER.BASE_FORWARD_SPEED;
+    this.angle = 0;
+    this.health = CONFIG.PLAYER.MAX_HEALTH;
+    this.stamina = CONFIG.PLAYER.MAX_STAMINA;
+    this.invulnTimer = 0;
+    this.paddlePhase = 0;
+    this.bobPhase = 0;
+    this.isBoosting = false;
+  }
+
+  updateIdle(dt) {
+    this.bobPhase += dt * 2.4;
+    this.paddlePhase += dt * 3.0;
+    this.angle = Math.sin(this.bobPhase) * 0.04;
+  }
+
+  update(dt, input, riverBounds, levelConfig, particles) {
+    this.bobPhase += dt * 4;
+    if (this.invulnTimer > 0) {
+      this.invulnTimer = Math.max(0, this.invulnTimer - dt);
+    }
+
+    const steer = input.getSteeringAxis(this.x);
+    const throttle = input.getThrottleAxis();
+
+    // Boost handling
+    const wantsBoost = input.isBoosting();
+    if (wantsBoost && this.stamina > 5) {
+      this.isBoosting = true;
+      this.stamina = Math.max(0, this.stamina - CONFIG.PLAYER.BOOST_STAMINA_COST * dt);
+    } else {
+      this.isBoosting = false;
+      this.stamina = Math.min(CONFIG.PLAYER.MAX_STAMINA, this.stamina + CONFIG.PLAYER.STAMINA_REGEN * dt);
+    }
+
+    // Forward speed
+    const targetBase = levelConfig.currentSpeed + throttle * 115;
+    const maxAllowed = this.isBoosting
+      ? CONFIG.PLAYER.MAX_FORWARD_SPEED * CONFIG.PLAYER.BOOST_MULTIPLIER
+      : CONFIG.PLAYER.MAX_FORWARD_SPEED;
+    const targetSpeed = Math.max(
+      CONFIG.PLAYER.MIN_FORWARD_SPEED,
+      Math.min(maxAllowed, this.isBoosting ? targetBase * 1.4 : targetBase)
+    );
+    this.forwardSpeed += (targetSpeed - this.forwardSpeed) * Math.min(1, dt * 4.2);
+
+    // Lateral velocity
+    const targetVx = steer * CONFIG.PLAYER.LATERAL_SPEED * (this.isBoosting ? 1.15 : 1);
+    this.vx += (targetVx - this.vx) * Math.min(1, dt * 9.5);
+    this.x += this.vx * dt;
+
+    // Slight vertical position shift for speed feedback
+    const targetY = CONFIG.LOGICAL_HEIGHT * (this.isBoosting ? 0.70 : 0.74 - throttle * 0.04);
+    this.y += (targetY - this.y) * Math.min(1, dt * 5);
+
+    // Riverbank collision clamping
+    const halfW = CONFIG.PLAYER.WIDTH * 0.5 + 8;
+    if (this.x < riverBounds.left + halfW) {
+      this.x = riverBounds.left + halfW;
+      this.vx = Math.abs(this.vx) * 0.35;
+    } else if (this.x > riverBounds.right - halfW) {
+      this.x = riverBounds.right - halfW;
+      this.vx = -Math.abs(this.vx) * 0.35;
+    }
+
+    this.angle = Math.max(-0.38, Math.min(0.38, this.vx / 580));
+    this.paddlePhase += dt * (this.isBoosting ? 14 : 7.5);
+
+    // Wake particles
+    if (Math.random() < (this.isBoosting ? 0.85 : 0.4)) {
+      particles.emit(
+        this.x + (Math.random() - 0.5) * 14,
+        this.y + CONFIG.PLAYER.HEIGHT * 0.45,
+        (Math.random() - 0.5) * 24,
+        30 + Math.random() * 40,
+        this.isBoosting ? 3.8 : 2.4,
+        this.isBoosting ? 'rgba(125, 211, 252, 0.8)' : 'rgba(224, 242, 254, 0.55)',
+        0.38
+      );
+    }
+  }
+
+  takeDamage(amount) {
+    if (this.invulnTimer > 0) return false;
+    this.health = Math.max(0, this.health - amount);
+    this.invulnTimer = CONFIG.PLAYER.INVULN_DURATION;
+    return true;
+  }
+
+  render(ctx, assets) {
+    if (this.invulnTimer > 0 && Math.floor(this.invulnTimer * 14) % 2 === 0) {
+      return;
+    }
+
+    const img = assets.get('canoe');
+    const w = CONFIG.PLAYER.WIDTH;
+    const h = CONFIG.PLAYER.HEIGHT;
+    const bobOffset = Math.sin(this.bobPhase) * 2;
+
+    ctx.save();
+    ctx.translate(this.x, this.y + bobOffset);
+    ctx.rotate(this.angle);
+
+    // Paddle animation
+    const paddleSwing = Math.sin(this.paddlePhase) * 0.45;
+    ctx.save();
+    ctx.rotate(paddleSwing);
+    ctx.strokeStyle = '#fef3c7';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(-26, -6);
+    ctx.lineTo(26, 6);
+    ctx.stroke();
+    ctx.fillStyle = '#0284c7';
+    ctx.fillRect(-30, -10, 8, 8);
+    ctx.fillRect(22, 2, 8, 8);
+    ctx.restore();
+
+    if (img) {
+      ctx.drawImage(img, -w * 0.5, -h * 0.5, w, h);
+    } else {
+      ctx.fillStyle = '#d97706';
+      ctx.fillRect(-w * 0.5, -h * 0.5, w, h);
+    }
+
+    ctx.restore();
+  }
+}
+
+class ObstacleManager {
+  constructor() {
+    this.obstacles = [];
+    this.gates = [];
+    this.pickups = [];
+    this.obstacleTimer = 0;
+    this.gateTimer = 0;
+    this.pickupTimer = 0;
+  }
+
+  reset() {
+    this.obstacles = [];
+    this.gates = [];
+    this.pickups = [];
+    this.obstacleTimer = 0.6;
+    this.gateTimer = 1.6;
+    this.pickupTimer = 3.0;
+  }
+
+  _pickObstacleType(weights) {
+    const r = Math.random();
+    if (r < weights.rock) return 'rock';
+    if (r < weights.rock + weights.log) return 'log';
+    return 'whirlpool';
+  }
+
+  update(dt, levelConfig, riverBounds, scrollSpeed) {
+    this.obstacleTimer -= dt;
+    this.gateTimer -= dt;
+    this.pickupTimer -= dt;
+
+    if (this.obstacleTimer <= 0 && this.obstacles.length < levelConfig.maxObstacles) {
+      this.obstacleTimer = levelConfig.obstacleInterval * (0.75 + Math.random() * 0.5);
+      const type = this._pickObstacleType(levelConfig.weights);
+      const margin = 48;
+      const x = riverBounds.left + margin + Math.random() * (riverBounds.width - margin * 2);
+
+      if (type === 'rock') {
+        this.obstacles.push({ type, x, y: -60, radius: 24, damage: 22, spin: 0 });
+      } else if (type === 'log') {
+        this.obstacles.push({
+          type,
+          x,
+          y: -60,
+          width: 96,
+          height: 26,
+          radius: 34,
+          damage: 18,
+          vx: (Math.random() - 0.5) * 38
+        });
+      } else {
+        this.obstacles.push({ type, x, y: -70, radius: 38, damage: 12, spin: 0 });
+      }
+    }
+
+    if (this.gateTimer <= 0) {
+      this.gateTimer = levelConfig.gateInterval;
+      const gateWidth = 112;
+      const margin = gateWidth * 0.5 + 24;
+      const x = riverBounds.left + margin + Math.random() * Math.max(20, riverBounds.width - margin * 2);
+      this.gates.push({ x, y: -50, width: gateWidth, cleared: false });
+    }
+
+    if (this.pickupTimer <= 0) {
+      this.pickupTimer = levelConfig.pickupInterval;
+      const margin = 46;
+      const x = riverBounds.left + margin + Math.random() * (riverBounds.width - margin * 2);
+      this.pickups.push({ x, y: -40, radius: 18 });
+    }
+
+    // Move obstacles
+    for (let i = this.obstacles.length - 1; i >= 0; i -= 1) {
+      const o = this.obstacles[i];
+      o.y += scrollSpeed * dt;
+      if (o.vx) {
+        o.x += o.vx * dt;
+        if (o.x < riverBounds.left + 55 || o.x > riverBounds.right - 55) {
+          o.vx *= -1;
+        }
+      }
+      if (o.type === 'whirlpool') {
+        o.spin += dt * 4.5;
+      }
+      if (o.y > CONFIG.LOGICAL_HEIGHT + 90) {
+        this.obstacles.splice(i, 1);
+      }
+    }
+
+    // Move gates
+    for (let i = this.gates.length - 1; i >= 0; i -= 1) {
+      const g = this.gates[i];
+      g.y += scrollSpeed * dt;
+      if (g.y > CONFIG.LOGICAL_HEIGHT + 60) {
+        this.gates.splice(i, 1);
+      }
+    }
+
+    // Move pickups
+    for (let i = this.pickups.length - 1; i >= 0; i -= 1) {
+      const p = this.pickups[i];
+      p.y += scrollSpeed * dt;
+      if (p.y > CONFIG.LOGICAL_HEIGHT + 60) {
+        this.pickups.splice(i, 1);
+      }
+    }
+  }
+
+  checkCollisions(canoe, particles, state) {
+    const px = canoe.x;
+    const py = canoe.y;
+    const pRadius = 18;
+
+    // Obstacles
+    for (let i = this.obstacles.length - 1; i >= 0; i -= 1) {
+      const o = this.obstacles[i];
+      const dx = px - o.x;
+      const dy = py - o.y;
+      const dist = Math.hypot(dx, dy);
+
+      if (o.type === 'whirlpool' && dist < o.radius * 2.2) {
+        // Gentle pull toward center
+        canoe.x -= dx * 0.8 * 0.016;
+      }
+
+      if (dist < pRadius + o.radius * 0.72) {
+        if (canoe.takeDamage(o.damage)) {
+          state.combo = 0;
+          state.cameraShake = 0.25;
+          particles.emitSplash(px, py, 14, 'rgba(248, 113, 113, 0.9)');
+        }
+        if (o.type !== 'whirlpool') {
+          this.obstacles.splice(i, 1);
+        }
+      }
+    }
+
+    // Slalom gates
+    for (const g of this.gates) {
+      if (!g.cleared && Math.abs(py - g.y) < 18 && Math.abs(px - g.x) < g.width * 0.5) {
+        g.cleared = true;
+        state.combo += 1;
+        state.gatesCleared += 1;
+        state.score += CONFIG.SCORING.GATE_BONUS * Math.min(4, state.combo);
+        particles.emitSplash(px, py, 10, 'rgba(251, 191, 36, 0.9)');
+      }
+    }
+
+    // Pickups
+    for (let i = this.pickups.length - 1; i >= 0; i -= 1) {
+      const p = this.pickups[i];
+      if (Math.hypot(px - p.x, py - p.y) < pRadius + p.radius) {
+        canoe.stamina = Math.min(CONFIG.PLAYER.MAX_STAMINA, canoe.stamina + 35);
+        canoe.health = Math.min(CONFIG.PLAYER.MAX_HEALTH, canoe.health + 12);
+        state.score += CONFIG.SCORING.PICKUP_BONUS;
+        particles.emitSplash(p.x, p.y, 10, 'rgba(52, 211, 153, 0.9)');
+        this.pickups.splice(i, 1);
+      }
+    }
+  }
+
+  render(ctx, assets) {
+    // Gates
+    for (const g of this.gates) {
+      const half = g.width * 0.5;
+      ctx.save();
+      ctx.strokeStyle = g.cleared ? '#34d399' : '#fbbf24';
+      ctx.lineWidth = 3;
+      ctx.setLineDash([7, 7]);
+      ctx.beginPath();
+      ctx.moveTo(g.x - half, g.y);
+      ctx.lineTo(g.x + half, g.y);
+      ctx.stroke();
+      ctx.setLineDash([]);
+
+      for (const side of [-1, 1]) {
+        ctx.fillStyle = g.cleared ? '#10b981' : '#f59e0b';
+        ctx.beginPath();
+        ctx.arc(g.x + side * half, g.y, 9, 0, Math.PI * 2);
+        ctx.fill();
+        ctx.strokeStyle = '#ffffff';
+        ctx.lineWidth = 2;
+        ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    // Pickups
+    const pickupImg = assets.get('pickup');
+    for (const p of this.pickups) {
+      if (pickupImg) {
+        ctx.drawImage(pickupImg, p.x - 18, p.y - 18, 36, 36);
+      } else {
+        ctx.fillStyle = '#10b981';
+        ctx.beginPath();
+        ctx.arc(p.x, p.y, 16, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
+
+    // Obstacles
+    const rockImg = assets.get('rock');
+    const logImg = assets.get('log');
+
+    for (const o of this.obstacles) {
+      if (o.type === 'rock') {
+        if (rockImg) {
+          ctx.drawImage(rockImg, o.x - 26, o.y - 26, 52, 52);
+        } else {
+          ctx.fillStyle = '#64748b';
+          ctx.beginPath();
+          ctx.arc(o.x, o.y, o.radius, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      } else if (o.type === 'log') {
+        if (logImg) {
+          ctx.drawImage(logImg, o.x - o.width * 0.5, o.y - o.height * 0.5, o.width, o.height);
+        } else {
+          ctx.fillStyle = '#7c4a2d';
+          ctx.fillRect(o.x - o.width * 0.5, o.y - o.height * 0.5, o.width, o.height);
+        }
+      } else if (o.type === 'whirlpool') {
+        ctx.save();
+        ctx.translate(o.x, o.y);
+        ctx.rotate(o.spin);
+        ctx.strokeStyle = 'rgba(186, 230, 253, 0.72)';
+        ctx.lineWidth = 3;
+        for (let ring = 1; ring <= 3; ring += 1) {
+          ctx.beginPath();
+          ctx.arc(0, 0, ring * 11, 0, Math.PI * 1.45);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+    }
+  }
+}
+
+class Game {
+  constructor() {
+    this.canvas = document.getElementById('game-canvas');
+    this.ctx = this.canvas.getContext('2d');
+    this.wrapper = document.getElementById('canvas-wrapper');
+
+    this.hudEl = document.getElementById('hud');
+    this.hudLevelEl = document.getElementById('hud-level');
+    this.hudScoreEl = document.getElementById('hud-score');
+    this.hudTimeEl = document.getElementById('hud-time');
+    this.hudHealthBar = document.getElementById('hud-health-bar');
+    this.hudStaminaBar = document.getElementById('hud-stamina-bar');
+    this.hudProgressBar = document.getElementById('hud-progress-bar');
+
+    this.overlayEl = document.getElementById('overlay');
+    this.overlayTitleEl = document.getElementById('overlay-title');
+    this.overlaySubtitleEl = document.getElementById('overlay-subtitle');
+    this.overlayStatsEl = document.getElementById('overlay-stats');
+    this.overlayActionsEl = document.getElementById('overlay-actions');
+
+    this.assets = new AssetLoader();
+    this.input = new InputHandler(this.canvas);
+    this.river = new RiverScene();
+    this.canoe = new Canoe();
+    this.obstacles = new ObstacleManager();
+    this.particles = new ParticleSystem();
+
+    this.state = createInitialGameState(1);
+    this.lastTimestamp = 0;
+    this.rafId = null;
+
+    this._handleResize = this._handleResize.bind(this);
+    this._loop = this._loop.bind(this);
+  }
+
+  async init() {
+    this._handleResize();
+    window.addEventListener('resize', this._handleResize);
+
+    await this.assets.loadAll((progress) => {
+      this.state.loadProgress = progress;
+    });
+    this.state.assetsLoaded = true;
+
+    this._bindMenuButtons();
+    this._renderOverlay();
+    this.lastTimestamp = performance.now();
+    this.rafId = requestAnimationFrame(this._loop);
+  }
+
+  _handleResize() {
+    const rect = this.wrapper.getBoundingClientRect();
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    const targetAspect = CONFIG.LOGICAL_WIDTH / CONFIG.LOGICAL_HEIGHT;
+
+    let drawWidth = rect.width;
+    let drawHeight = drawWidth / targetAspect;
+    if (drawHeight > rect.height) {
+      drawHeight = rect.height;
+      drawWidth = drawHeight * targetAspect;
+    }
+
+    this.canvas.style.width = `${Math.floor(drawWidth)}px`;
+    this.canvas.style.height = `${Math.floor(drawHeight)}px`;
+    this.canvas.width = Math.floor(CONFIG.LOGICAL_WIDTH * dpr);
+    this.canvas.height = Math.floor(CONFIG.LOGICAL_HEIGHT * dpr);
+
+    this.ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+
+  _bindMenuButtons() {
+    const btnL1 = document.getElementById('btn-start-l1');
+    const btnL2 = document.getElementById('btn-start-l2');
+    if (btnL1) btnL1.addEventListener('click', () => this.startLevel(1));
+    if (btnL2) btnL2.addEventListener('click', () => this.startLevel(2));
+  }
+
+  startLevel(levelId, preserveScore = false) {
+    const previousScore = preserveScore ? this.state.score : 0;
+    this.state = createInitialGameState(levelId);
+    this.state.assetsLoaded = true;
+    this.state.loadProgress = 1;
+    this.state.score = previousScore;
+    this.state.screen = GAME_STATES.PLAYING;
+
+    this.canoe.reset();
+    this.obstacles.reset();
+    this.particles.clear();
+
+    this.hudEl.classList.remove('hidden');
+    this.overlayEl.classList.add('hidden');
+    this._updateHud();
+  }
+
+  togglePause() {
+    if (this.state.screen === GAME_STATES.PLAYING) {
+      this.state.screen = GAME_STATES.PAUSED;
+      this._renderOverlay();
+    } else if (this.state.screen === GAME_STATES.PAUSED) {
+      this.state.screen = GAME_STATES.PLAYING;
+      this.overlayEl.classList.add('hidden');
+    }
+  }
+
+  _finishLevel() {
+    const levelCfg = LEVEL_CONFIGS[this.state.currentLevel];
+    const timeBonus = Math.floor(this.state.timeRemaining * 10);
+    this.state.score += CONFIG.SCORING.LEVEL_CLEAR_BONUS + timeBonus;
+
+    if (this.state.currentLevel < 2) {
+      this.state.screen = GAME_STATES.LEVEL_COMPLETE;
+    } else {
+      this.state.screen = GAME_STATES.VICTORY;
+    }
+    this._renderOverlay(levelCfg);
+  }
+
+  _triggerGameOver(reason) {
+    this.state.screen = GAME_STATES.GAME_OVER;
+    this._renderOverlay(null, reason);
+  }
+
+  _renderOverlay(levelCfg = null, reason = '') {
+    this.overlayEl.classList.remove('hidden');
+    this.overlayStatsEl.innerHTML = '';
+    this.overlayStatsEl.classList.add('hidden');
+    this.overlayActionsEl.innerHTML = '';
+
+    const { screen, currentLevel, score, gatesCleared, distance } = this.state;
+
+    if (screen === GAME_STATES.MENU) {
+      this.overlayTitleEl.textContent = 'Canoe Challenge G0263';
+      this.overlaySubtitleEl.textContent =
+        'Navigate the rapids, thread slalom gates for bonus combos, and dodge rocks, logs, and whirlpools.';
+      this._addOverlayButton('Play Level 1: Pinewood Rapids', 'btn-primary', () => this.startLevel(1));
+      this._addOverlayButton('Play Level 2: Thunder Gorge', 'btn-secondary', () => this.startLevel(2));
+      return;
+    }
+
+    if (screen === GAME_STATES.PAUSED) {
+      this.overlayTitleEl.textContent = 'Paused';
+      this.overlaySubtitleEl.textContent = `Level ${currentLevel}: ${LEVEL_CONFIGS[currentLevel].name}`;
+      this._addOverlayButton('Resume', 'btn-primary', () => this.togglePause());
+      this._addOverlayButton('Restart Level', 'btn-secondary', () => this.startLevel(currentLevel));
+      this._addOverlayButton('Main Menu', 'btn-secondary', () => this._returnToMenu());
+      return;
+    }
+
+    this._showStats(score, `${Math.floor(distance)}m`, gatesCleared);
+
+    if (screen === GAME_STATES.LEVEL_COMPLETE) {
+      this.overlayTitleEl.textContent = `${levelCfg.name} Complete!`;
+      this.overlaySubtitleEl.textContent = 'Ready for the narrower, faster currents of Thunder Gorge?';
+      this._addOverlayButton('Continue to Level 2: Thunder Gorge', 'btn-primary', () => this.startLevel(2, true));
+      this._addOverlayButton('Replay Level 1', 'btn-secondary', () => this.startLevel(1));
+    } else if (screen === GAME_STATES.VICTORY) {
+      this.overlayTitleEl.textContent = 'River Champion!';
+      this.overlaySubtitleEl.textContent = 'You conquered both Pinewood Rapids and Thunder Gorge!';
+      this._addOverlayButton('Play Again (Level 1)', 'btn-primary', () => this.startLevel(1));
+      this._addOverlayButton('Main Menu', 'btn-secondary', () => this._returnToMenu());
+    } else if (screen === GAME_STATES.GAME_OVER) {
+      this.overlayTitleEl.textContent = 'Capsized!';
+      this.overlaySubtitleEl.textContent = reason || 'The rapids got the best of your canoe.';
+      this._addOverlayButton(`Retry Level ${currentLevel}`, 'btn-primary', () => this.startLevel(currentLevel));
+      this._addOverlayButton('Main Menu', 'btn-secondary', () => this._returnToMenu());
+    }
+  }
+
+  _returnToMenu() {
+    this.state = createInitialGameState(1);
+    this.state.assetsLoaded = true;
+    this.canoe.reset();
+    this.obstacles.reset();
+    this.particles.clear();
+    this.hudEl.classList.add('hidden');
+    this._renderOverlay();
+  }
+
+  _showStats(score, distText, gates) {
+    this.overlayStatsEl.classList.remove('hidden');
+    this.overlayStatsEl.innerHTML = `
+      <div class="stat-box"><span class="stat-k">SCORE</span><span class="stat-v">${score}</span></div>
+      <div class="stat-box"><span class="stat-k">DISTANCE</span><span class="stat-v">${distText}</span></div>
+      <div class="stat-box"><span class="stat-k">GATES</span><span class="stat-v">${gates}</span></div>
+    `;
+  }
+
+  _addOverlayButton(label, variantClass, onClick) {
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = `btn ${variantClass}`;
+    btn.textContent = label;
+    btn.addEventListener('click', onClick);
+    this.overlayActionsEl.appendChild(btn);
+  }
+
+  _updateHud() {
+    const levelCfg = LEVEL_CONFIGS[this.state.currentLevel];
+    this.hudLevelEl.textContent = `${levelCfg.id} - ${levelCfg.name}`;
+    this.hudScoreEl.textContent = `${Math.floor(this.state.score)}`;
+    this.hudTimeEl.textContent = `${Math.ceil(this.state.timeRemaining)}s`;
+
+    this.hudHealthBar.style.width = `${(this.canoe.health / CONFIG.PLAYER.MAX_HEALTH) * 100}%`;
+    this.hudStaminaBar.style.width = `${(this.canoe.stamina / CONFIG.PLAYER.MAX_STAMINA) * 100}%`;
+    const progressPct = Math.min(100, (this.state.distance / levelCfg.targetDistance) * 100);
+    this.hudProgressBar.style.width = `${progressPct}%`;
+  }
+
+  _update(dt) {
+    if (this.input.consumeJustPressed('KeyP') || this.input.consumeJustPressed('Escape')) {
+      if (this.state.screen === GAME_STATES.PLAYING || this.state.screen === GAME_STATES.PAUSED) {
+        this.togglePause();
+      }
+    }
+
+    if (this.input.consumeJustPressed('KeyR') && this.state.screen === GAME_STATES.PLAYING) {
+      this.startLevel(this.state.currentLevel);
+    }
+
+    this.input.clearFrameJustPressed();
+
+    const levelCfg = LEVEL_CONFIGS[this.state.currentLevel];
+
+    if (this.state.screen === GAME_STATES.MENU) {
+      this.river.update(dt, levelCfg.currentSpeed * 0.7);
+      this.canoe.updateIdle(dt);
+      return;
+    }
+
+    if (this.state.screen !== GAME_STATES.PLAYING) {
+      return;
+    }
+
+    if (this.state.cameraShake > 0) {
+      this.state.cameraShake = Math.max(0, this.state.cameraShake - dt);
+    }
+
+    const riverBounds = this.river.getRiverBounds(levelCfg);
+    this.canoe.update(dt, this.input, riverBounds, levelCfg, this.particles);
+
+    const scrollSpeed = this.canoe.forwardSpeed;
+    this.river.update(dt, scrollSpeed);
+    this.obstacles.update(dt, levelCfg, riverBounds, scrollSpeed);
+    this.obstacles.checkCollisions(this.canoe, this.particles, this.state);
+    this.particles.update(dt, scrollSpeed);
+
+    const stepDistance = scrollSpeed * dt * 0.35;
+    this.state.distance += stepDistance;
+    this.state.score += stepDistance * CONFIG.SCORING.DISTANCE_RATE;
+    this.state.elapsedTime += dt;
+    this.state.timeRemaining = Math.max(0, this.state.timeRemaining - dt);
+
+    this._updateHud();
+
+    if (this.canoe.health <= 0) {
+      this._triggerGameOver('Your canoe took too many hits in the rapids.');
+    } else if (this.state.timeRemaining <= 0) {
+      this._triggerGameOver('Time ran out before reaching the finish line.');
+    } else if (this.state.distance >= levelCfg.targetDistance) {
+      this._finishLevel();
+    }
+  }
+
+  _render() {
+    const levelCfg = LEVEL_CONFIGS[this.state.currentLevel];
+    const distanceRemaining = Math.max(0, levelCfg.targetDistance - this.state.distance);
+
+    this.ctx.save();
+    if (this.state.cameraShake > 0) {
+      const mag = this.state.cameraShake * 24;
+      this.ctx.translate((Math.random() - 0.5) * mag, (Math.random() - 0.5) * mag);
+    }
+
+    this.river.render(this.ctx, levelCfg, distanceRemaining);
+    this.obstacles.render(this.ctx, this.assets);
+    this.particles.render(this.ctx);
+    this.canoe.render(this.ctx, this.assets);
+
+    this.ctx.restore();
+  }
+
+  _loop(timestamp) {
+    const rawDt = (timestamp - this.lastTimestamp) / 1000;
+    this.lastTimestamp = timestamp;
+    const dt = Math.min(CONFIG.MAX_DT, Math.max(0, rawDt));
+
+    this._update(dt);
+    this._render();
+
+    this.rafId = requestAnimationFrame(this._loop);
+  }
+}
+
+window.addEventListener('DOMContentLoaded', () => {
+  const game = new Game();
+  window.canoeGame = game;
+  game.init().catch((err) => {
+    console.error('Failed to initialize Canoe Challenge G0263:', err);
+  });
+});
