@@ -335,8 +335,12 @@ class ParticleSystem {
 class RiverScene {
   constructor() {
     this.scrollOffset = 0;
+    this.time = 0;
     this.ripples = [];
+    this.flowChevrons = [];
+    this.currentZones = [];
     this.trees = [];
+    this.bankTufts = [];
     this._initDecor();
   }
 
@@ -344,21 +348,52 @@ class RiverScene {
     this.ripples = [];
     for (let i = 0; i < CONFIG.WATER.RIPPLE_COUNT; i += 1) {
       this.ripples.push({
-        xNorm: Math.random(),
+        xNorm: 0.05 + Math.random() * 0.9,
         y: Math.random() * CONFIG.LOGICAL_HEIGHT,
-        length: 26 + Math.random() * 46,
-        speedScale: 0.8 + Math.random() * 0.5
+        length: 28 + Math.random() * 44,
+        speedScale: 0.85 + Math.random() * 0.45,
+        alpha: 0.16 + Math.random() * 0.18
       });
     }
+
+    // Animated directional flow chevrons (3 clean lanes)
+    this.flowChevrons = [];
+    const lanes = [0.22, 0.5, 0.78];
+    for (const lane of lanes) {
+      for (let i = 0; i < 4; i += 1) {
+        this.flowChevrons.push({
+          xNorm: lane,
+          y: (i / 4) * CONFIG.LOGICAL_HEIGHT + Math.random() * 40,
+          speedScale: lane === 0.5 ? 1.25 : 0.95
+        });
+      }
+    }
+
+    // Distinct current zones (fast-water chutes)
+    this.currentZones = [
+      { xNorm: 0.5, y: 120, width: 130, height: 260, boost: 75 },
+      { xNorm: 0.32, y: 520, width: 115, height: 240, boost: 65 }
+    ];
 
     this.trees = [];
     const count = Math.ceil(CONFIG.LOGICAL_HEIGHT / CONFIG.WATER.BANK_TREE_SPACING) + 2;
     for (let i = 0; i < count; i += 1) {
       this.trees.push({
         y: i * CONFIG.WATER.BANK_TREE_SPACING,
-        leftOffset: 24 + Math.random() * 75,
-        rightOffset: 24 + Math.random() * 75,
-        radius: 18 + Math.random() * 14
+        leftOffset: 34 + Math.random() * 72,
+        rightOffset: 34 + Math.random() * 72,
+        radius: 20 + Math.random() * 14,
+        hasRock: Math.random() < 0.45
+      });
+    }
+
+    this.bankTufts = [];
+    for (let i = 0; i < 18; i += 1) {
+      this.bankTufts.push({
+        side: i % 2 === 0 ? -1 : 1,
+        offset: 28 + Math.random() * 90,
+        y: Math.random() * CONFIG.LOGICAL_HEIGHT,
+        size: 6 + Math.random() * 6
       });
     }
   }
@@ -370,14 +405,50 @@ class RiverScene {
     return { left, right, width: riverWidth };
   }
 
+  _getBankContour(y, side) {
+    const phase = (y - this.scrollOffset) * 0.0085;
+    return Math.sin(phase + (side > 0 ? 1.4 : 0)) * 10;
+  }
+
+  getCurrentBoostAt(x, y, levelConfig) {
+    const { left, width } = this.getRiverBounds(levelConfig);
+    for (const cz of this.currentZones) {
+      const cx = left + cz.xNorm * width;
+      if (
+        Math.abs(x - cx) <= cz.width * 0.5 &&
+        y >= cz.y &&
+        y <= cz.y + cz.height
+      ) {
+        return cz.boost;
+      }
+    }
+    return 0;
+  }
+
   update(dt, flowSpeed) {
-    this.scrollOffset = (this.scrollOffset + flowSpeed * dt) % CONFIG.LOGICAL_HEIGHT;
+    this.time += dt;
+    this.scrollOffset = (this.scrollOffset + flowSpeed * dt) % (Math.PI * 2 / 0.0085);
 
     for (const r of this.ripples) {
       r.y += flowSpeed * r.speedScale * dt;
       if (r.y > CONFIG.LOGICAL_HEIGHT + 50) {
         r.y = -50;
-        r.xNorm = Math.random();
+        r.xNorm = 0.05 + Math.random() * 0.9;
+      }
+    }
+
+    for (const c of this.flowChevrons) {
+      c.y += flowSpeed * c.speedScale * dt;
+      if (c.y > CONFIG.LOGICAL_HEIGHT + 30) {
+        c.y = -30;
+      }
+    }
+
+    for (const cz of this.currentZones) {
+      cz.y += flowSpeed * 0.85 * dt;
+      if (cz.y > CONFIG.LOGICAL_HEIGHT + 60) {
+        cz.y = -cz.height - 80;
+        cz.xNorm = 0.22 + Math.random() * 0.56;
       }
     }
 
@@ -388,52 +459,160 @@ class RiverScene {
         t.y -= wrapHeight;
       }
     }
+
+    for (const tuft of this.bankTufts) {
+      tuft.y += flowSpeed * dt;
+      if (tuft.y > CONFIG.LOGICAL_HEIGHT + 20) {
+        tuft.y = -20;
+      }
+    }
   }
 
   render(ctx, levelConfig, distanceRemaining) {
     const { left, right, width } = this.getRiverBounds(levelConfig);
     const { palette } = levelConfig;
 
-    // Banks
+    // 1. Outer layered riverbank terrain
     ctx.fillStyle = palette.bank;
     ctx.fillRect(0, 0, CONFIG.LOGICAL_WIDTH, CONFIG.LOGICAL_HEIGHT);
 
-    // Sandy/rocky shorelines
+    // Subtle grass tufts on banks
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.06)';
+    for (const tuft of this.bankTufts) {
+      const tx = tuft.side < 0
+        ? Math.max(12, left - 28 - tuft.offset)
+        : Math.min(CONFIG.LOGICAL_WIDTH - 12, right + 28 + tuft.offset);
+      ctx.beginPath();
+      ctx.ellipse(tx, tuft.y, tuft.size * 1.4, tuft.size * 0.7, 0, 0, Math.PI * 2);
+      ctx.fill();
+    }
+
+    // 2. Contoured sandy/rocky shoreline + water channel
+    const step = 24;
     const shoreWidth = 22;
+
+    // Shoreline polygon
     ctx.fillStyle = palette.shore;
-    ctx.fillRect(left - shoreWidth, 0, width + shoreWidth * 2, CONFIG.LOGICAL_HEIGHT);
+    ctx.beginPath();
+    ctx.moveTo(left - shoreWidth + this._getBankContour(0, -1), 0);
+    for (let y = step; y <= CONFIG.LOGICAL_HEIGHT; y += step) {
+      ctx.lineTo(left - shoreWidth + this._getBankContour(y, -1), y);
+    }
+    for (let y = CONFIG.LOGICAL_HEIGHT; y >= 0; y -= step) {
+      ctx.lineTo(right + shoreWidth + this._getBankContour(y, 1), y);
+    }
+    ctx.closePath();
+    ctx.fill();
 
-    // Water gradient
-    const waterGrad = ctx.createLinearGradient(0, 0, 0, CONFIG.LOGICAL_HEIGHT);
+    // Water channel polygon with depth gradient
+    const waterGrad = ctx.createLinearGradient(left, 0, right, 0);
     waterGrad.addColorStop(0, palette.waterTop);
-    waterGrad.addColorStop(1, palette.waterBottom);
-    ctx.fillStyle = waterGrad;
-    ctx.fillRect(left, 0, width, CONFIG.LOGICAL_HEIGHT);
+    waterGrad.addColorStop(0.5, palette.waterBottom);
+    waterGrad.addColorStop(1, palette.waterTop);
 
-    // Flowing water current lines
-    ctx.strokeStyle = palette.currentLine;
-    ctx.lineWidth = 2.5;
+    ctx.save();
+    ctx.beginPath();
+    ctx.moveTo(left + this._getBankContour(0, -1), 0);
+    for (let y = step; y <= CONFIG.LOGICAL_HEIGHT; y += step) {
+      ctx.lineTo(left + this._getBankContour(y, -1), y);
+    }
+    for (let y = CONFIG.LOGICAL_HEIGHT; y >= 0; y -= step) {
+      ctx.lineTo(right + this._getBankContour(y, 1), y);
+    }
+    ctx.closePath();
+    ctx.fillStyle = waterGrad;
+    ctx.fill();
+    ctx.clip();
+
+    // 3. Current Zones (fast-water chutes with directional cues)
+    for (const cz of this.currentZones) {
+      const cx = left + cz.xNorm * width;
+      const czGrad = ctx.createLinearGradient(0, cz.y, 0, cz.y + cz.height);
+      czGrad.addColorStop(0, 'rgba(125, 211, 252, 0)');
+      czGrad.addColorStop(0.2, 'rgba(125, 211, 252, 0.16)');
+      czGrad.addColorStop(0.8, 'rgba(125, 211, 252, 0.16)');
+      czGrad.addColorStop(1, 'rgba(125, 211, 252, 0)');
+
+      ctx.fillStyle = czGrad;
+      ctx.fillRect(cx - cz.width * 0.5, cz.y, cz.width, cz.height);
+
+      // Subtle dashed lane borders
+      ctx.strokeStyle = 'rgba(186, 230, 253, 0.25)';
+      ctx.lineWidth = 1.5;
+      ctx.setLineDash([8, 10]);
+      ctx.beginPath();
+      ctx.moveTo(cx - cz.width * 0.5, cz.y + 18);
+      ctx.lineTo(cx - cz.width * 0.5, cz.y + cz.height - 18);
+      ctx.moveTo(cx + cz.width * 0.5, cz.y + 18);
+      ctx.lineTo(cx + cz.width * 0.5, cz.y + cz.height - 18);
+      ctx.stroke();
+      ctx.setLineDash([]);
+    }
+
+    // 4. Flowing water streamlines
+    ctx.lineWidth = 2;
     ctx.lineCap = 'round';
     for (const r of this.ripples) {
-      const rx = left + 18 + r.xNorm * (width - 36);
+      const rx = left + r.xNorm * width;
+      ctx.strokeStyle = `rgba(186, 230, 253, ${r.alpha})`;
       ctx.beginPath();
       ctx.moveTo(rx, r.y);
       ctx.lineTo(rx, r.y + r.length);
       ctx.stroke();
     }
 
-    // Finish line banner if approaching end of level
-    if (distanceRemaining <= 450) {
+    // 5. Animated directional flow chevrons (communicate downstream current)
+    ctx.strokeStyle = 'rgba(224, 242, 254, 0.34)';
+    ctx.lineWidth = 2.2;
+    for (const c of this.flowChevrons) {
+      const cx = left + c.xNorm * width;
+      const inCurrent = this.getCurrentBoostAt(cx, c.y, levelConfig) > 0;
+      ctx.strokeStyle = inCurrent ? 'rgba(224, 242, 254, 0.55)' : 'rgba(186, 230, 253, 0.26)';
+      ctx.beginPath();
+      ctx.moveTo(cx - 10, c.y - 6);
+      ctx.lineTo(cx, c.y + 4);
+      ctx.lineTo(cx + 10, c.y - 6);
+      ctx.stroke();
+    }
+
+    // 6. Visible Finish Area when approaching end of level
+    if (distanceRemaining <= 520) {
       const finishY = CONFIG.LOGICAL_HEIGHT * 0.72 - distanceRemaining * 1.1;
-      if (finishY > -40 && finishY < CONFIG.LOGICAL_HEIGHT + 40) {
-        this._renderFinishLine(ctx, left, width, finishY);
+      if (finishY > -90 && finishY < CONFIG.LOGICAL_HEIGHT + 90) {
+        this._renderFinishArea(ctx, left, right, width, finishY);
       }
     }
 
-    // Bank trees
+    // Gentle shoreline foam
+    ctx.strokeStyle = 'rgba(224, 242, 254, 0.28)';
+    ctx.lineWidth = 3;
+    ctx.beginPath();
+    ctx.moveTo(left + this._getBankContour(0, -1) + 2, 0);
+    for (let y = step; y <= CONFIG.LOGICAL_HEIGHT; y += step) {
+      ctx.lineTo(left + this._getBankContour(y, -1) + 2, y);
+    }
+    ctx.moveTo(right + this._getBankContour(0, 1) - 2, 0);
+    for (let y = step; y <= CONFIG.LOGICAL_HEIGHT; y += step) {
+      ctx.lineTo(right + this._getBankContour(y, 1) - 2, y);
+    }
+    ctx.stroke();
+
+    ctx.restore();
+
+    // 7. Layered bankside trees and shoreline boulders
     for (const t of this.trees) {
-      this._renderTree(ctx, Math.max(24, left - shoreWidth - t.leftOffset), t.y, t.radius, palette);
-      this._renderTree(ctx, Math.min(CONFIG.LOGICAL_WIDTH - 24, right + shoreWidth + t.rightOffset), t.y, t.radius, palette);
+      const lx = Math.max(26, left - shoreWidth - t.leftOffset);
+      const rx = Math.min(CONFIG.LOGICAL_WIDTH - 26, right + shoreWidth + t.rightOffset);
+      this._renderTree(ctx, lx, t.y, t.radius, palette);
+      this._renderTree(ctx, rx, t.y, t.radius, palette);
+
+      if (t.hasRock) {
+        ctx.fillStyle = '#64748b';
+        ctx.beginPath();
+        ctx.arc(left - 10, t.y + 18, 7, 0, Math.PI * 2);
+        ctx.arc(right + 10, t.y - 14, 6, 0, Math.PI * 2);
+        ctx.fill();
+      }
     }
   }
 
@@ -452,16 +631,60 @@ class RiverScene {
     ctx.beginPath();
     ctx.arc(x - radius * 0.18, y - radius * 0.18, radius * 0.65, 0, Math.PI * 2);
     ctx.fill();
+
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.08)';
+    ctx.beginPath();
+    ctx.arc(x - radius * 0.26, y - radius * 0.28, radius * 0.3, 0, Math.PI * 2);
+    ctx.fill();
   }
 
-  _renderFinishLine(ctx, left, width, y) {
-    const squares = 16;
+  _renderFinishArea(ctx, left, right, width, y) {
+    // Celebratory finish zone tint beyond the line
+    const zoneGrad = ctx.createLinearGradient(0, y - 90, 0, y);
+    zoneGrad.addColorStop(0, 'rgba(52, 211, 153, 0.28)');
+    zoneGrad.addColorStop(1, 'rgba(52, 211, 153, 0.05)');
+    ctx.fillStyle = zoneGrad;
+    ctx.fillRect(left, y - 90, width, 90);
+
+    // Checkered finish banner
+    const squares = 18;
     const sqW = width / squares;
     for (let i = 0; i < squares; i += 1) {
       ctx.fillStyle = i % 2 === 0 ? '#ffffff' : '#0f172a';
       ctx.fillRect(left + i * sqW, y - 10, sqW, 10);
       ctx.fillStyle = i % 2 === 0 ? '#0f172a' : '#ffffff';
       ctx.fillRect(left + i * sqW, y, sqW, 10);
+    }
+
+    // Center "FINISH" pill
+    ctx.save();
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.88)';
+    ctx.strokeStyle = '#fbbf24';
+    ctx.lineWidth = 2;
+    const labelW = 104;
+    const labelH = 24;
+    const cx = left + width * 0.5;
+    ctx.beginPath();
+    ctx.roundRect(cx - labelW * 0.5, y - labelH * 0.5, labelW, labelH, 6);
+    ctx.fill();
+    ctx.stroke();
+
+    ctx.fillStyle = '#fef08a';
+    ctx.font = 'bold 12px "Segoe UI", sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText('FINISH', cx, y + 1);
+    ctx.restore();
+
+    // Anchor buoys on left and right banks
+    for (const bx of [left + 14, right - 14]) {
+      ctx.fillStyle = '#ef4444';
+      ctx.beginPath();
+      ctx.arc(bx, y, 10, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#ffffff';
+      ctx.lineWidth = 2.5;
+      ctx.stroke();
     }
   }
 }
@@ -492,7 +715,7 @@ class Canoe {
     this.angle = Math.sin(this.bobPhase) * 0.04;
   }
 
-  update(dt, input, riverBounds, levelConfig, particles) {
+  update(dt, input, riverBounds, levelConfig, particles, currentBoost = 0) {
     this.bobPhase += dt * 4;
     if (this.invulnTimer > 0) {
       this.invulnTimer = Math.max(0, this.invulnTimer - dt);
@@ -511,8 +734,8 @@ class Canoe {
       this.stamina = Math.min(CONFIG.PLAYER.MAX_STAMINA, this.stamina + CONFIG.PLAYER.STAMINA_REGEN * dt);
     }
 
-    // Forward speed
-    const targetBase = levelConfig.currentSpeed + throttle * 115;
+    // Forward speed (includes river current zone boost)
+    const targetBase = levelConfig.currentSpeed + currentBoost + throttle * 115;
     const maxAllowed = this.isBoosting
       ? CONFIG.PLAYER.MAX_FORWARD_SPEED * CONFIG.PLAYER.BOOST_MULTIPLIER
       : CONFIG.PLAYER.MAX_FORWARD_SPEED;
@@ -622,6 +845,16 @@ class ObstacleManager {
     this.obstacleTimer = 0.6;
     this.gateTimer = 1.6;
     this.pickupTimer = 3.0;
+  }
+
+  seedPreview(riverBounds) {
+    this.reset();
+    const { left, width } = riverBounds;
+    this.obstacles.push(
+      { type: 'rock', x: left + width * 0.24, y: 170, radius: 24, damage: 22, spin: 0 },
+      { type: 'log', x: left + width * 0.74, y: 310, width: 96, height: 26, radius: 34, damage: 18, vx: 0 }
+    );
+    this.gates.push({ x: left + width * 0.5, y: 230, width: 120, cleared: false });
   }
 
   _pickObstacleType(weights) {
@@ -766,12 +999,12 @@ class ObstacleManager {
   }
 
   render(ctx, assets) {
-    // Gates
+    // Slalom Gates & Buoys
     for (const g of this.gates) {
       const half = g.width * 0.5;
       ctx.save();
-      ctx.strokeStyle = g.cleared ? '#34d399' : '#fbbf24';
-      ctx.lineWidth = 3;
+      ctx.strokeStyle = g.cleared ? 'rgba(52, 211, 153, 0.8)' : 'rgba(251, 191, 36, 0.75)';
+      ctx.lineWidth = 2.5;
       ctx.setLineDash([7, 7]);
       ctx.beginPath();
       ctx.moveTo(g.x - half, g.y);
@@ -780,13 +1013,38 @@ class ObstacleManager {
       ctx.setLineDash([]);
 
       for (const side of [-1, 1]) {
+        const bx = g.x + side * half;
+        // Water ripple ring around buoy
+        ctx.strokeStyle = 'rgba(224, 242, 254, 0.45)';
+        ctx.lineWidth = 1.5;
+        ctx.beginPath();
+        ctx.arc(bx, g.y + 2, 13, 0, Math.PI * 2);
+        ctx.stroke();
+
+        // Buoy float base
         ctx.fillStyle = g.cleared ? '#10b981' : '#f59e0b';
         ctx.beginPath();
-        ctx.arc(g.x + side * half, g.y, 9, 0, Math.PI * 2);
+        ctx.arc(bx, g.y, 9, 0, Math.PI * 2);
         ctx.fill();
         ctx.strokeStyle = '#ffffff';
         ctx.lineWidth = 2;
         ctx.stroke();
+
+        // Buoy pole & pennant flag
+        ctx.strokeStyle = '#f8fafc';
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        ctx.moveTo(bx, g.y);
+        ctx.lineTo(bx, g.y - 16);
+        ctx.stroke();
+
+        ctx.fillStyle = g.cleared ? '#34d399' : '#ef4444';
+        ctx.beginPath();
+        ctx.moveTo(bx, g.y - 16);
+        ctx.lineTo(bx + 10, g.y - 12);
+        ctx.lineTo(bx, g.y - 8);
+        ctx.closePath();
+        ctx.fill();
       }
       ctx.restore();
     }
@@ -810,6 +1068,13 @@ class ObstacleManager {
 
     for (const o of this.obstacles) {
       if (o.type === 'rock') {
+        // Upstream whitewater foam wake
+        ctx.strokeStyle = 'rgba(224, 242, 254, 0.52)';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.arc(o.x, o.y - 4, o.radius + 3, Math.PI * 1.15, Math.PI * 1.85);
+        ctx.stroke();
+
         if (rockImg) {
           ctx.drawImage(rockImg, o.x - 26, o.y - 26, 52, 52);
         } else {
@@ -819,6 +1084,12 @@ class ObstacleManager {
           ctx.fill();
         }
       } else if (o.type === 'log') {
+        // Soft water shadow/ripple under log
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
+        ctx.beginPath();
+        ctx.ellipse(o.x, o.y + 7, o.width * 0.48, 8, 0, 0, Math.PI * 2);
+        ctx.fill();
+
         if (logImg) {
           ctx.drawImage(logImg, o.x - o.width * 0.5, o.y - o.height * 0.5, o.width, o.height);
         } else {
@@ -887,6 +1158,7 @@ class Game {
     this.state.assetsLoaded = true;
 
     this._bindMenuButtons();
+    this.obstacles.seedPreview(this.river.getRiverBounds(LEVEL_CONFIGS[1]));
     this._renderOverlay();
     this.lastTimestamp = performance.now();
     this.rafId = requestAnimationFrame(this._loop);
@@ -1080,7 +1352,8 @@ class Game {
     }
 
     const riverBounds = this.river.getRiverBounds(levelCfg);
-    this.canoe.update(dt, this.input, riverBounds, levelCfg, this.particles);
+    const currentBoost = this.river.getCurrentBoostAt(this.canoe.x, this.canoe.y, levelCfg);
+    this.canoe.update(dt, this.input, riverBounds, levelCfg, this.particles, currentBoost);
 
     const scrollSpeed = this.canoe.forwardSpeed;
     this.river.update(dt, scrollSpeed);
